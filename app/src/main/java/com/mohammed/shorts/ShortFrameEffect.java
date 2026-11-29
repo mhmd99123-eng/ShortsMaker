@@ -86,14 +86,18 @@ final class ShortFrameEffect implements GlEffect {
           + "uniform vec4 uMarkInfo;\n"
           + "uniform sampler2D uLayers;\n"
           + "uniform vec4 uLayerInfo;\n" // opacity, visible, unused, unused
+          + "uniform vec3 uCrt;\n" // enabled, curvature, horizontal lines
           + "varying vec2 vUv;\n"
           + "float box(vec2 p, vec2 b, float r){\n"
           + "  vec2 q = abs(p) - b + r;\n"
           + "  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
           + "}\n"
           + "void main(){\n"
-          + "  vec2 px = vUv * uOut.xy;\n"
-          + "  vec3 bg = mix(texture2D(uBg, vUv).rgb, uColor.rgb, uLook.z);\n"
+          + "  vec2 screen = vUv * 2.0 - 1.0;\n"
+          + "  vec2 curved = screen * (1.0 + uCrt.x * uCrt.y * 0.20 * screen.yx * screen.yx);\n"
+          + "  vec2 screenUv = curved * 0.5 + 0.5;\n"
+          + "  vec2 px = screenUv * uOut.xy;\n"
+          + "  vec3 bg = mix(texture2D(uBg, screenUv).rgb, uColor.rgb, uLook.z);\n"
           + "  float l = dot(bg, vec3(0.299, 0.587, 0.114));\n"
           + "  bg = clamp(mix(vec3(l), bg, uLook.y), 0.0, 1.0) * (1.0 - uLook.x);\n"
           + "  vec2 halfSize = uRect.zw * 0.5;\n"
@@ -110,11 +114,17 @@ final class ShortFrameEffect implements GlEffect {
           + "      + texture2D(uTex, local + vec2(-o.x, -o.y)).rgb) * 0.25;\n"
           + "  float a = 1.0 - smoothstep(-0.75, 0.75, d);\n"
           + "  vec3 col = mix(bg, fg, a);\n"
+          + "  if (uCrt.x > 0.5) {\n"
+          + "    float border = 1.0 - smoothstep(0.97, 1.0, max(abs(curved.x), abs(curved.y)));\n"
+          + "    float line = 0.5 + 0.5 * cos(vUv.y * 1507.9645);\n"
+          + "    float vignette = 1.0 - 0.12 * dot(screen, screen);\n"
+          + "    col *= border * vignette * (1.0 - 0.36 * uCrt.z * line);\n"
+          + "  }\n"
           + "  if (uLayerInfo.x > 0.5) {\n"
           + "    vec4 L = texture2D(uLayers, vec2(vUv.x, 1.0 - vUv.y));\n"
           + "    col = col * (1.0 - L.a) + L.rgb;\n"
           + "  }\n"
-          + "  vec2 mu = (px - uMarkRect.xy) / uMarkRect.zw;\n"
+          + "  vec2 mu = (vUv * uOut.xy - uMarkRect.xy) / uMarkRect.zw;\n"
           + "  if (uMarkInfo.y > 0.5 && mu.x >= 0.0 && mu.x <= 1.0 && mu.y >= 0.0 && mu.y <= 1.0) {\n"
           + "    vec4 m = texture2D(uMark, vec2(mu.x, 1.0 - mu.y)) * uMarkInfo.x;\n"
           + "    col = col * (1.0 - m.a) + m.rgb;\n"
@@ -136,6 +146,9 @@ final class ShortFrameEffect implements GlEffect {
     private android.graphics.Canvas layerCanvas;
     private int layerTex = -1, drawnVersion = -1;
     private boolean layersShown;
+    private CaptionTrack lastCaptions;
+    private CaptionTrack.Cue lastCue;
+    private int lastWord = -1;
 
     Program(Context context, ShortStyle style, boolean useHdr) throws VideoFrameProcessingException {
       super(/* useHighPrecisionColorComponents= */ useHdr, /* texturePoolCapacity= */ 1);
@@ -252,14 +265,20 @@ final class ShortFrameEffect implements GlEffect {
 
         // Layers: painted with a Canvas, uploaded only when they changed or move with time.
         java.util.List<Layer> layers = style.layers;
-        layersShown = !layers.isEmpty();
+        LayerRenderer.Clock clock = style.clock;
+        long media = clock == null ? presentationTimeUs / 1000 : clock.mediaMs(presentationTimeUs);
+        long clipStart = clock == null ? 0 : clock.clipStartMs();
+        CaptionTrack captions = style.captions;
+        CaptionTrack.Cue cue = captions.at(media);
+        int word = cue == null ? -1 : cue.wordAt(media);
+        layersShown = !layers.isEmpty() || cue != null;
         if (layersShown) {
           boolean animated = false;
           for (Layer l : layers) animated |= l.animated();
           int version = style.layersVersion;
           // Animated overlays are uploaded every frame. Keep that upload at 1080p or below;
           // the shader still composes the original video at the selected output resolution.
-          int layerW = animated ? Math.min(outW, 1080) : outW;
+          int layerW = animated || !captions.cues.isEmpty() ? Math.min(outW, 1080) : outW;
           int layerH = (int) ((long) outH * layerW / outW);
           if (layerBitmap == null || layerBitmap.getWidth() != layerW || layerBitmap.getHeight() != layerH) {
             releaseLayers();
@@ -267,13 +286,14 @@ final class ShortFrameEffect implements GlEffect {
             layerCanvas = new android.graphics.Canvas(layerBitmap);
             layerTex = GlUtil.createTexture(layerBitmap);
           }
-          if (animated || version != drawnVersion) {
+          if (animated || version != drawnVersion || captions != lastCaptions || cue != lastCue || word != lastWord) {
             drawnVersion = version;
+            lastCaptions = captions;
+            lastCue = cue;
+            lastWord = word;
             layerBitmap.eraseColor(0);
-            LayerRenderer.Clock clock = style.clock;
-            long media = clock == null ? presentationTimeUs / 1000 : clock.mediaMs(presentationTimeUs);
-            long clipStart = clock == null ? 0 : clock.clipStartMs();
             renderer.draw(layerCanvas, layerW, layerH, layers, media, media - clipStart, style.audio);
+            if (cue != null) renderer.drawCaption(layerCanvas, layerW, layerH, captions, cue, word);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, layerTex);
             android.opengl.GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, layerBitmap);
             GlUtil.checkGlError();
@@ -302,6 +322,7 @@ final class ShortFrameEffect implements GlEffect {
               ((color >> 16) & 255) / 255f, ((color >> 8) & 255) / 255f, (color & 255) / 255f, 1f
             });
         compose.setSamplerTexIdUniform("uMark", markTex, 2);
+        compose.setFloatsUniform("uCrt", new float[] {style.crt ? 1f : 0f, style.crtCurve, style.crtLines});
         compose.setSamplerTexIdUniform("uLayers", layerTex != -1 ? layerTex : markTex, 3);
         compose.setFloatsUniform("uLayerInfo", new float[] {layersShown && layerTex != -1 ? 1f : 0f, 0f, 0f, 0f});
         compose.setFloatsUniform(

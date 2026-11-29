@@ -4,6 +4,8 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.ProgressDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
@@ -25,6 +27,7 @@ import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Editor laid out like a mobile video editor: a big 9:16 preview, an auto-zooming timeline, and a
@@ -34,8 +37,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class EditorActivity extends Activity {
   private static final long[] LENGTHS = {15_000, 30_000, 60_000, 90_000, 120_000, 180_000};
   private static final String[] LENGTH_LABELS = {"15ث", "30ث", "60ث", "90ث", "2د", "3د"};
-  private static final String[] TOOL_NAMES = {"قص", "ذكي", "إضافة", "الشكل", "الاسم", "المقاطع"};
-  private static final String[] TOOL_ICONS = {"scissors", "magic", "plus", "sliders", "text", "stack"};
+  private static final String[] TOOL_NAMES = {"قص", "ذكي", "إضافة", "الشكل", "الاسم", "المقاطع", "كابشن"};
+  private static final String[] TOOL_ICONS = {"scissors", "magic", "plus", "sliders", "text", "stack", "text"};
   private static final float PANEL_MINI = .26f, PANEL_MID = .40f, PANEL_MAX = .60f;
   private static final float TRIM_PANEL_HEIGHT = .30f;
   private static final int[] EXPORT_WIDTHS = {720, 1080, 1440, ExportService.UHD_WIDTH};
@@ -73,7 +76,7 @@ public final class EditorActivity extends Activity {
   private ValueAnimator panelAnim, timelineAnim;
   private int panelHeight;
   private boolean fullscreen, panelReducedForPreview;
-  private View[] tools = new View[6];
+  private View[] tools = new View[TOOL_NAMES.length];
 
   // trim panel
   private final List<TextView> lengthChips = new ArrayList<>();
@@ -94,7 +97,8 @@ public final class EditorActivity extends Activity {
   private List<Clip> suggestions = new ArrayList<>();
 
   // queue
-  private final List<Clip> queue = new ArrayList<>();
+  private final List<ClipDraft> queue = new ArrayList<>();
+  private ClipDraft activeDraft;
   private LinearLayout queueList;
   private TextView queueTitle, exportButtonTop;
 
@@ -102,16 +106,18 @@ public final class EditorActivity extends Activity {
   private final Map<String, LinearLayout> sliders = new HashMap<>();
   private final List<TextView> bgChips = new ArrayList<>();
   private final List<TextView> markChips = new ArrayList<>();
-  private LinearLayout swatches, markControls;
+  private LinearLayout swatches, markControls, captionPanel;
+  private TextView crtChip;
+  private AtomicBoolean captionCancel;
+  private ProgressDialog captionProgress;
 
   // export
   private int quality = 1;
   private boolean cap30 = false;
   private View scrim;
   private LinearLayout sheet, sheetSettings, sheetProgress;
-  private TextView sheetSummary, sheetFormat, sheetText, sheetAction, sheetCancel;
+  private TextView sheetSummary, sheetFormat, sheetText, sheetAction, sheetCancel, sheetAll;
   private Ui.Progress sheetBar;
-  private List<Clip> exportingClips = Collections.emptyList();
 
   @Override
   protected void onCreate(Bundle b) {
@@ -334,6 +340,7 @@ public final class EditorActivity extends Activity {
     tools[3] = buildLook();
     tools[4] = buildMarkCard();
     tools[5] = buildClips();
+    tools[6] = captionPanel = Ui.column(this);
     loadLayers();
 
     buildBubble();
@@ -369,6 +376,8 @@ public final class EditorActivity extends Activity {
     panelReducedForPreview = false;
     panelTitle.setText(i == 1 ? "✨ أفضل اللقطات" : i == 2 ? "إضافة" : i == 4 ? "اسم القناة" : TOOL_NAMES[i]);
     if (i == 2) renderLayersPanel();
+    if (i == 5) renderQueue();
+    if (i == 6) renderCaptions();
     panelBody.removeAllViews();
     View v = tools[i];
     panelBody.addView(v);
@@ -376,7 +385,7 @@ public final class EditorActivity extends Activity {
     v.setTranslationY(dp(14));
     v.animate().alpha(1f).translationY(0).setDuration(280).setInterpolator(Ui.EASE).start();
     for (int k = 0; k < toolButtons.size(); k++) styleTool(k, k == i);
-    panelHeight = panelPixels(i == 0 ? TRIM_PANEL_HEIGHT : i == 1 ? PANEL_MID : PANEL_MINI);
+    panelHeight = panelPixels(i == 0 ? TRIM_PANEL_HEIGHT : (i == 1 || i == 5 || i == 6) ? PANEL_MID : PANEL_MINI);
     animatePanel(panelHeight, wasOpen ? 220 : 380);
     updateTimelineRows(true);
     hideBubble();
@@ -985,7 +994,7 @@ public final class EditorActivity extends Activity {
       if (moved && layer != null) {
         pushLayers(true);
         if (openTool == 2 && editingLayer) renderLayersPanel();
-      } else if (moved && mark) style.save(EditorActivity.this);
+      } else if (moved && mark) afterLook(true);
     }
   }
 
@@ -1254,22 +1263,26 @@ public final class EditorActivity extends Activity {
     timeline.setSuggestions(suggestions);
     results.removeAllViews();
     if (suggestions.isEmpty()) return;
+    ShortStyle template = ClipDraft.snapshot(style);
+    template.captions = new CaptionTrack(Collections.emptyList(), style.captions.font, style.captions.size);
     LinearLayout head = Ui.row(this);
-    head.addView(Ui.title(this, "الاقتراحات · " + Ui.duration(clipLen), 15), new LinearLayout.LayoutParams(0, -2, 1));
-    head.addView(Ui.ghost(this, "أضف الكل", "plus", () -> {
-      for (Clip c : suggestions) addToQueue(c, false);
-      Ui.toast(this, "انضافت للمقاطع ✓");
-    }));
+    head.addView(Ui.title(this, "المقاطع الذكية · " + suggestions.size(), 15),
+        new LinearLayout.LayoutParams(0, -2, 1));
+    head.addView(Ui.ghost(this, "عرض المقاطع", "stack", () -> openTool(5)));
     results.addView(head);
     for (int i = 0; i < suggestions.size(); i++) {
-      View card = suggestionCard(i, suggestions.get(i));
+      ClipDraft draft = ensureDraft(suggestions.get(i), template);
+      View card = suggestionCard(i, draft);
       results.addView(card, Ui.lp(-1, -2, dp(10)));
       Ui.enter(card, i);
     }
-    applyClip(suggestions.get(0));
+    if (activeDraft == null) editDraft(ensureDraft(suggestions.get(0), template), false);
+    renderQueue();
+    scheduleDraftSave();
   }
 
-  private View suggestionCard(int index, Clip c) {
+  private View suggestionCard(int index, ClipDraft draft) {
+    Clip c = draft.clip;
     LinearLayout card = Ui.card(this);
     card.setOrientation(LinearLayout.HORIZONTAL);
     card.setGravity(Gravity.CENTER_VERTICAL);
@@ -1295,8 +1308,9 @@ public final class EditorActivity extends Activity {
     texts.addView(strength, Ui.lp(-1, dp(5), dp(6)));
     strength.post(() -> strength.set(Math.max(.08f, c.score), false));
     card.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
-    card.addView(Ui.iconButton(this, "plus", "أضف للتصدير", () -> addToQueue(c, true)), new LinearLayout.LayoutParams(dp(40), dp(40)));
-    card.setOnClickListener(v -> { applyClip(c); playSelection(); });
+    card.addView(Ui.ghost(this, "عدّل", null, () -> editDraft(draft, true)),
+        new LinearLayout.LayoutParams(-2, dp(44)));
+    card.setOnClickListener(v -> editDraft(draft, true));
     Ui.pressable(card);
     return card;
   }
@@ -1318,6 +1332,23 @@ public final class EditorActivity extends Activity {
     }
     hs.addView(presets);
     c.addView(hs, Ui.lp(-1, -2, dp(6)));
+
+    LinearLayout filter = Ui.card(this);
+    LinearLayout filterHead = Ui.row(this);
+    filterHead.addView(Ui.title(this, "الفلاتر", 15), new LinearLayout.LayoutParams(0, -2, 1));
+    crtChip = Ui.chip(this, "تلفزيون قديم · CRT", () -> {
+      style.crt = !style.crt;
+      Ui.select(crtChip, style.crt);
+      afterLook(true);
+    });
+    Ui.select(crtChip, style.crt);
+    filterHead.addView(crtChip);
+    filter.addView(filterHead);
+    filter.addView(slider("crtCurve", "الانحناء", 0, 1, style.crtCurve,
+        EditorActivity::pct, v -> style.crtCurve = v));
+    filter.addView(slider("crtLines", "قوة الخطوط", 0, 1, style.crtLines,
+        EditorActivity::pct, v -> style.crtLines = v));
+    c.addView(filter, Ui.lp(-1, -2, dp(12)));
 
     LinearLayout bg = Ui.card(this);
     LinearLayout modes = Ui.row(this);
@@ -1432,7 +1463,10 @@ public final class EditorActivity extends Activity {
 
   private void afterLook(boolean save) {
     refreshPreview();
-    if (save) style.save(this);
+    if (save) {
+      if (activeDraft == null) style.save(this);
+      scheduleDraftSave();
+    }
   }
 
   private final Runnable refresh = () -> {
@@ -1508,7 +1542,7 @@ public final class EditorActivity extends Activity {
 
   // ---------------------------------------------------------------- layers (text, stickers, images, video, waves)
 
-  private static final int PICK_IMAGE = 21, PICK_VIDEO = 22, PICK_FONT = 23;
+  private static final int PICK_IMAGE = 21, PICK_VIDEO = 22, PICK_FONT = 23, PICK_CAPTION_FONT = 24;
   private static final String[] STICKERS = {
     "🔥", "😂", "😱", "🤯", "😍", "👀", "👇", "👆", "👉", "✅", "❌", "⚠️",
     "💯", "⭐", "❤️", "💡", "🎯", "🚀", "🎮", "📌", "⏰", "💰", "🏆", "🤔",
@@ -1535,11 +1569,8 @@ public final class EditorActivity extends Activity {
   }
 
   private final Runnable saveLayers = () -> {
-    List<Layer> copy = new ArrayList<>(layers);
-    io.execute(() -> {
-      Layer.save(this, copy);
-      Layer.cleanFiles(this, copy);
-    });
+    if (activeDraft == null) Layer.save(this, style.copy().layers);
+    persistDrafts();
   };
 
   /** Hands the current layers to the GL renderer and refreshes the preview. */
@@ -1972,7 +2003,7 @@ public final class EditorActivity extends Activity {
 
   private void pick(int code, String type) {
     Intent i;
-    if (code == PICK_FONT) {
+    if (code == PICK_FONT || code == PICK_CAPTION_FONT) {
       i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
           .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"font/ttf", "font/otf", "font/sfnt", "application/x-font-ttf", "application/x-font-otf", "application/font-sfnt", "application/vnd.ms-opentype", "application/octet-stream"});
     } else if (Build.VERSION.SDK_INT >= 33) {
@@ -1992,7 +2023,21 @@ public final class EditorActivity extends Activity {
     super.onActivityResult(req, res, data);
     if (res != RESULT_OK || data == null || data.getData() == null) return;
     Uri u = data.getData();
-    if (req == PICK_FONT) {
+    if (req == PICK_CAPTION_FONT) {
+      ClipDraft target = activeDraft;
+      io.execute(() -> {
+        try {
+          String key = Fonts.importFont(this, u);
+          main.post(() -> {
+            if (!isDestroyed() && activeDraft == target) {
+              updateCaptions(style.captions.appearance(key, style.captions.size), true);
+            }
+          });
+        } catch (Exception e) {
+          main.post(() -> Ui.toast(this, e.getMessage()));
+        }
+      });
+    } else if (req == PICK_FONT) {
       io.execute(() -> {
         try {
           String key = Fonts.importFont(this, u);
@@ -2138,6 +2183,209 @@ public final class EditorActivity extends Activity {
   }
 
 
+  // ---------------------------------------------------------------- captions
+
+  private void renderCaptions() {
+    captionPanel.removeAllViews();
+    captionPanel.addView(Ui.primary(this, "فرّغ صوت المقطع", "magic", this::generateCaptions),
+        Ui.lp(-1, dp(48), 0));
+    CaptionTrack track = style.captions;
+    HorizontalScrollView fonts = new HorizontalScrollView(this);
+    fonts.setHorizontalScrollBarEnabled(false);
+    LinearLayout choices = Ui.row(this);
+    choices.addView(Ui.ghost(this, "الخط", "text", this::chooseCaptionFont));
+    choices.addView(Ui.ghost(this, "أضف خطًا", "plus", () -> pick(PICK_CAPTION_FONT, "*/*")));
+    fonts.addView(choices);
+    captionPanel.addView(fonts, Ui.lp(-1, -2, dp(8)));
+    captionPanel.addView(Ui.slider(this, "حجم الكابشن", .040f, .105f, track.size,
+        v -> Math.round(v / .067f * 100) + "٪",
+        (value, user) -> {
+          if (user) updateCaptions(style.captions.appearance(style.captions.font, value), false);
+        }), Ui.lp(-1, -2, dp(8)));
+    for (CaptionTrack.Cue cue : track.cues) {
+      LinearLayout row = Ui.card(this);
+      row.setOrientation(LinearLayout.HORIZONTAL);
+      row.setGravity(Gravity.CENTER_VERTICAL);
+      LinearLayout label = Ui.column(this);
+      label.addView(Ui.text(this, cue.text, 14, Ui.TEXT));
+      label.addView(Ui.text(this, Ui.timeFine(cue.start) + " – " + Ui.timeFine(cue.end), 12, Ui.MUTED));
+      row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+      row.addView(Ui.ghost(this, "عدّل", null, () -> editCaption(cue)));
+      captionPanel.addView(row, Ui.lp(-1, -2, dp(6)));
+    }
+  }
+
+  private void chooseCaptionFont() {
+    List<Fonts.Entry> fonts = Fonts.all(this);
+    String[] labels = new String[fonts.size()];
+    int current = -1;
+    for (int i = 0; i < fonts.size(); i++) {
+      labels[i] = fonts.get(i).name;
+      if (fonts.get(i).key.equals(style.captions.font)) current = i;
+    }
+    new AlertDialog.Builder(this).setTitle("خط الكابشن")
+        .setSingleChoiceItems(labels, current, (dialog, choice) -> {
+          updateCaptions(style.captions.appearance(fonts.get(choice).key, style.captions.size), true);
+          dialog.dismiss();
+        }).setNegativeButton("إغلاق", null).show();
+  }
+
+  private void updateCaptions(CaptionTrack track, boolean redrawPanel) {
+    style.captions = track;
+    style.layersVersion++;
+    refreshPreview();
+    if (redrawPanel) renderCaptions();
+    scheduleDraftSave();
+  }
+
+  private void generateCaptions() {
+    if (info == null || captionCancel != null || ExportService.status.isBusy()) return;
+    if (!style.captions.cues.isEmpty()) {
+      new AlertDialog.Builder(this).setTitle("إعادة تفريغ المقطع")
+          .setMessage("سيستبدل التفريغ الجديد الكابشن الحالي عند اكتماله.")
+          .setPositiveButton("فرّغ من جديد", (dialog, which) -> transcribeSelection())
+          .setNegativeButton("إلغاء", null).show();
+    } else {
+      transcribeSelection();
+    }
+  }
+
+  private void transcribeSelection() {
+    Clip clip = new Clip(timeline.start(), timeline.end(), -1);
+    if (activeDraft == null) {
+      activeDraft = new ClipDraft(clip, ClipDraft.snapshot(style));
+      queue.add(activeDraft);
+      persistDrafts();
+      renderQueue();
+    }
+    ClipDraft target = activeDraft;
+    if (player != null) player.pause();
+    AtomicBoolean cancelled = new AtomicBoolean();
+    captionCancel = cancelled;
+    ProgressDialog progress = new ProgressDialog(this);
+    captionProgress = progress;
+    progress.setTitle("تفريغ الصوت محليًا");
+    progress.setMessage("جارٍ قراءة صوت المقطع…");
+    progress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+    progress.setMax(100);
+    progress.setIndeterminate(true);
+    progress.setButton(ProgressDialog.BUTTON_NEGATIVE, "إيقاف",
+        (dialog, which) -> cancelled.set(true));
+    progress.setOnCancelListener(dialog -> cancelled.set(true));
+    progress.show();
+    io.execute(() -> {
+      try {
+        List<CaptionTrack.Cue> cues = LocalCaptioner.generate(getApplicationContext(), uri, clip,
+            new LocalCaptioner.Listener() {
+              @Override public boolean cancelled() {
+                return cancelled.get() || Thread.currentThread().isInterrupted();
+              }
+
+              @Override public void progress(int percent) {
+                main.post(() -> {
+                  if (isDestroyed() || cancelled.get()) return;
+                  progress.setIndeterminate(false);
+                  progress.setMessage("جارٍ تحديد الكلام وتوقيته…");
+                  progress.setProgress(percent);
+                });
+              }
+            });
+        main.post(() -> {
+          endCaptionProgress();
+          if (isDestroyed() || cancelled.get() || !queue.contains(target)) return;
+          if (cues.isEmpty()) {
+            Ui.toast(this, "ما لقيت كلام واضح في الجزء المحدد");
+            return;
+          }
+          CaptionTrack before = activeDraft == target ? style.captions : target.style.captions;
+          CaptionTrack generated = new CaptionTrack(cues, before.font, before.size);
+          if (activeDraft == target) updateCaptions(generated, true);
+          else {
+            target.style.captions = generated;
+            scheduleDraftSave();
+          }
+          Ui.toast(this, "تم تفريغ " + cues.size() + " سطر");
+        });
+      } catch (Exception | OutOfMemoryError e) {
+        main.post(() -> {
+          endCaptionProgress();
+          if (!isDestroyed() && !cancelled.get()) {
+            android.util.Log.w("ShortsMakerCaption", "Unable to transcribe selection", e);
+            Ui.toast(this, e instanceof java.io.IOException && e.getMessage() != null
+                ? e.getMessage() : "تعذّر تفريغ صوت المقطع");
+          }
+        });
+      }
+    });
+  }
+
+  private void endCaptionProgress() {
+    captionCancel = null;
+    if (captionProgress != null) {
+      captionProgress.dismiss();
+      captionProgress = null;
+    }
+  }
+
+  private void editCaption(CaptionTrack.Cue cue) {
+    LinearLayout fields = Ui.column(this);
+    fields.setPadding(dp(18), 0, dp(18), 0);
+    EditText text = new EditText(this);
+    text.setText(cue.text);
+    text.setMinLines(2);
+    fields.addView(text);
+    fields.addView(Ui.text(this, "التوقيت من بداية الفيديو بالثواني", 13, Ui.MUTED));
+    LinearLayout times = Ui.row(this);
+    EditText start = captionTime(cue.start, "البداية"), end = captionTime(cue.end, "النهاية");
+    times.addView(start, new LinearLayout.LayoutParams(0, -2, 1));
+    times.addView(end, new LinearLayout.LayoutParams(0, -2, 1));
+    fields.addView(times);
+    AlertDialog dialog = new AlertDialog.Builder(this).setTitle("تعديل الكابشن")
+        .setView(fields).setNegativeButton("إلغاء", null)
+        .setNeutralButton("حذف السطر", (d, ignored) -> updateCaptions(style.captions.edit(cue, null), true))
+        .setPositiveButton("حفظ", null).create();
+    dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+      try {
+        long a = parseCaptionTime(start), b = parseCaptionTime(end);
+        String value = text.getText().toString().trim();
+        if (a < 0 || b <= a || b > info.durationMs || value.isEmpty()) throw new IllegalArgumentException();
+        boolean unchanged = a == cue.start && b == cue.end && value.equals(cue.text);
+        if (!unchanged) {
+          List<CaptionTrack.Word> timings = value.equals(cue.text) && a == cue.start
+              ? cue.words : Collections.emptyList();
+          updateCaptions(style.captions.edit(cue, new CaptionTrack.Cue(a, b, value, timings)), true);
+        }
+        dialog.dismiss();
+      } catch (IllegalArgumentException e) {
+        Ui.toast(this, "اكتب النص وحدد وقت بداية ونهاية صحيحين");
+      }
+    }));
+    dialog.show();
+  }
+
+  private EditText captionTime(long time, String label) {
+    EditText input = new EditText(this);
+    input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+        | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+    input.setHint(label);
+    input.setContentDescription(label);
+    input.setText(String.format(Locale.US, "%.3f", time / 1000.0));
+    return input;
+  }
+
+  private static long parseCaptionTime(EditText input) {
+    String raw = input.getText().toString().trim();
+    StringBuilder value = new StringBuilder(raw.length());
+    for (int i = 0; i < raw.length(); i++) {
+      char c = raw.charAt(i);
+      int digit = Character.digit(c, 10);
+      value.append(digit >= 0 ? (char) ('0' + digit) : c == '٫' || c == ',' ? '.' : c);
+    }
+    double seconds = Double.parseDouble(value.toString());
+    if (!Double.isFinite(seconds) || seconds < 0) throw new IllegalArgumentException();
+    return Math.round(seconds * 1000);
+  }
+
   // ---------------------------------------------------------------- clips tool
 
   private View buildClips() {
@@ -2152,16 +2400,71 @@ public final class EditorActivity extends Activity {
     return c;
   }
 
-  private void addToQueue(Clip c, boolean announce) {
-    for (Clip q : queue)
-      if (Math.abs(q.startMs - c.startMs) < 300 && Math.abs(q.endMs - c.endMs) < 300) {
-        if (announce) Ui.toast(this, "هذا المقطع موجود من قبل");
-        return;
-      }
-    queue.add(c);
-    Collections.sort(queue, (a, b) -> Long.compare(a.startMs, b.startMs));
+  private ClipDraft ensureDraft(Clip clip, ShortStyle template) {
+    for (ClipDraft draft : queue) if (draft.matches(clip)) return draft;
+    ClipDraft draft = new ClipDraft(clip, ClipDraft.snapshot(template));
+    queue.add(draft);
+    return draft;
+  }
+
+  private void addToQueue(Clip clip, boolean announce) {
+    if (info == null) return;
+    if (activeDraft == null) {
+      editDraft(ensureDraft(clip, style), false);
+    } else {
+      saveActiveDraft();
+      activeDraft = new ClipDraft(clip, ClipDraft.snapshot(style));
+      queue.add(activeDraft);
+    }
     renderQueue();
-    if (announce) Ui.toast(this, "انضاف للمقاطع ✓ (" + queue.size() + ")");
+    scheduleDraftSave();
+    if (announce) Ui.toast(this, "المقطع محفوظ في القائمة");
+  }
+
+  private void saveActiveDraft() {
+    if (activeDraft == null || info == null) return;
+    activeDraft.clip = new Clip(timeline.start(), timeline.end(), activeDraft.clip.score);
+    activeDraft.style = ClipDraft.snapshot(style);
+  }
+
+  private void persistDrafts() {
+    if (info == null) return;
+    saveActiveDraft();
+    ClipDraft.save(this, uri, info.durationMs, queue);
+  }
+
+  private final Runnable saveDraftsLater = this::persistDrafts;
+
+  private void scheduleDraftSave() {
+    main.removeCallbacks(saveDraftsLater);
+    main.postDelayed(saveDraftsLater, 300);
+  }
+
+  private void editDraft(ClipDraft draft, boolean close) {
+    if (info == null) return;
+    if (!queue.contains(draft)) queue.add(draft);
+    if (draft != activeDraft) {
+      saveActiveDraft();
+      main.removeCallbacks(saveLayers);
+      activeDraft = draft;
+      style.copyAppearanceFrom(draft.style);
+      layers.clear();
+      for (Layer layer : draft.style.layers) layers.add(layer.copy());
+      selected = null;
+      editingLayer = false;
+      stickerMode = false;
+      pushLayers(false);
+      sliders.clear();
+      bgChips.clear();
+      markChips.clear();
+      tools[3] = buildLook();
+      tools[4] = buildMarkCard();
+      applyClip(draft.clip);
+    }
+    if (player != null) player.pause();
+    if (close) closePanel();
+    renderQueue();
+    scheduleDraftSave();
   }
 
   private void renderQueue() {
@@ -2169,8 +2472,10 @@ public final class EditorActivity extends Activity {
     queueTitle.setText("كل مقطع يطلع شورت مستقل، وتصدّرها كلها مرة وحدة.");
     TextView label = (TextView) toolButtons.get(5).getChildAt(1);
     label.setText(queue.isEmpty() ? "المقاطع" : "المقاطع " + queue.size());
-    timeline.setQueued(queue);
-    exportButtonTop.setText(queue.size() > 1 ? "تصدير " + queue.size() : "تصدير");
+    List<Clip> ranges = new ArrayList<>();
+    for (ClipDraft draft : queue) ranges.add(draft.clip);
+    timeline.setQueued(ranges);
+    exportButtonTop.setText("تصدير");
     queueList.removeAllViews();
     if (queue.isEmpty()) {
       TextView e = Ui.text(this, "ما فيه مقاطع مضافة.\nإذا صدّرت الحين بيطلع الجزء المحدد بالشريط.", 13, Ui.MUTED);
@@ -2181,7 +2486,8 @@ public final class EditorActivity extends Activity {
       return;
     }
     for (int i = 0; i < queue.size(); i++) {
-      Clip c = queue.get(i);
+      ClipDraft draft = queue.get(i);
+      Clip c = draft.clip;
       LinearLayout row = Ui.card(this);
       row.setOrientation(LinearLayout.HORIZONTAL);
       row.setGravity(Gravity.CENTER_VERTICAL);
@@ -2194,8 +2500,15 @@ public final class EditorActivity extends Activity {
       LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -2, 1);
       tl.setMarginStart(dp(12));
       row.addView(t, tl);
-      row.addView(Ui.iconButton(this, "play", "عاين", () -> { applyClip(c); playSelection(); }), new LinearLayout.LayoutParams(dp(38), dp(38)));
-      ImageView del = Ui.iconButton(this, "trash", "احذف", () -> { queue.remove(c); renderQueue(); });
+      row.addView(Ui.ghost(this, draft == activeDraft ? "محدد" : "عدّل", null,
+          () -> editDraft(draft, true)), new LinearLayout.LayoutParams(-2, dp(44)));
+      row.setOnClickListener(v -> editDraft(draft, true));
+      ImageView del = Ui.iconButton(this, "trash", "احذف", () -> {
+        queue.remove(draft);
+        if (activeDraft == draft) activeDraft = null;
+        renderQueue();
+        scheduleDraftSave();
+      });
       ((Ui.Glyph) del.getDrawable()).paint.setColor(Ui.DANGER);
       LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(38), dp(38));
       dl.setMarginStart(dp(6));
@@ -2273,7 +2586,9 @@ public final class EditorActivity extends Activity {
     }
     sheetSettings.addView(fr, Ui.lp(-1, -2, dp(8)));
     sheetSettings.addView(Ui.text(this, "ينحفظ بالاستديو في Movies/ShortsMaker والصوت الأصلي كما هو.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(12)));
-    sheetSettings.addView(Ui.primary(this, "صدّر الحين", "export", this::startExport), Ui.lp(-1, dp(54), dp(16)));
+    sheetSettings.addView(Ui.primary(this, "صدّر الحالي", "export", () -> startExport(false)), Ui.lp(-1, dp(54), dp(16)));
+    sheetAll = Ui.ghost(this, "", "stack", () -> startExport(true));
+    sheetSettings.addView(sheetAll, Ui.lp(-1, dp(48), dp(8)));
     sheet.addView(sheetSettings);
 
     sheetProgress = Ui.column(this);
@@ -2303,10 +2618,6 @@ public final class EditorActivity extends Activity {
     sheetFormat.setText(width + " × " + width * 16 / 9 + " · MP4");
   }
 
-  private List<Clip> clipsToExport() {
-    return queue.isEmpty() ? Collections.singletonList(new Clip(timeline.start(), timeline.end(), -1)) : new ArrayList<>(queue);
-  }
-
   private void openExportSheet() {
     if (info == null) return;
     if (player != null) player.pause();
@@ -2316,12 +2627,9 @@ public final class EditorActivity extends Activity {
       return;
     }
     restorePreviewAfterExport();
-    List<Clip> clips = clipsToExport();
-    long total = 0;
-    for (Clip c : clips) total += c.length();
-    sheetSummary.setText(clips.size() == 1
-        ? "شورت واحد · " + Ui.duration(total)
-        : clips.size() + " شورتات · المجموع " + Ui.duration(total));
+    sheetSummary.setText("المقطع الحالي · " + Ui.duration(timeline.end() - timeline.start()));
+    sheetAll.setText("صدّر الكل (" + queue.size() + ")");
+    sheetAll.setVisibility(queue.size() > 1 ? View.VISIBLE : View.GONE);
     showSheet(false);
   }
 
@@ -2352,26 +2660,28 @@ public final class EditorActivity extends Activity {
         .withEndAction(() -> sheet.setVisibility(View.GONE)).start();
   }
 
-  private void startExport() {
-    if (info == null || ExportService.status.isBusy()) return;
-    List<Clip> clips = clipsToExport();
-    style.save(this);
-    main.removeCallbacks(saveLayers);
-    Layer.save(this, layers);
+  private void startExport(boolean all) {
+    if (info == null || ExportService.status.isBusy() || (all && queue.isEmpty())) return;
+    saveActiveDraft();
+    List<ClipDraft> clips = new ArrayList<>();
+    if (all) {
+      for (ClipDraft draft : queue) clips.add(new ClipDraft(draft.clip, ClipDraft.snapshot(draft.style)));
+    } else {
+      clips.add(new ClipDraft(new Clip(timeline.start(), timeline.end(), -1), ClipDraft.snapshot(style)));
+    }
+    persistDrafts();
     int w = EXPORT_WIDTHS[quality];
     Intent i =
         new Intent(this, ExportService.class)
             .setData(uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            .putExtra("clips", Clip.encode(clips))
             .putExtra("name", name)
             .putExtra("cap30", cap30)
             .putExtra("sourceFps", info.fps)
             .putExtra("w", w)
             .putExtra("h", w * 16 / 9);
-    exportingClips = new ArrayList<>(queue);
     suspendPreviewForExport();
-    ExportService.requestStart(this, i, clips.size(), audio);
+    ExportService.requestStart(this, i, clips, audio);
     sheetText.setTextColor(Ui.MUTED);
     showSheet(true);
   }
@@ -2392,12 +2702,10 @@ public final class EditorActivity extends Activity {
         sheetText.setText(st.message);
         sheetText.setTextColor(st.error == null ? Ui.TEXT : Ui.DANGER);
         sheetAction.setVisibility(st.outputs.isEmpty() ? View.GONE : View.VISIBLE);
-        sheetAction.setText(st.outputs.size() > 1 ? "شغّل الأول" : "شغّل");
+        sheetAction.setText(st.outputs.size() > 1 ? "افتح النتائج" : "شغّل");
         Ui.icon(sheetAction, "play", 0xffffffff, 20);
         sheetCancel.setEnabled(true);
         sheetCancel.setText(st.error == null ? "تم" : "إعدادات التصدير");
-        if (st.completed && queue.removeAll(exportingClips)) renderQueue();
-        exportingClips = Collections.emptyList();
       }
     }
   };
@@ -2415,8 +2723,20 @@ public final class EditorActivity extends Activity {
 
   private void openOutput() {
     if (ExportService.status.outputs.isEmpty()) return;
+    List<Uri> outputs = new ArrayList<>(ExportService.status.outputs);
+    if (outputs.size() > 1) {
+      String[] names = new String[outputs.size()];
+      for (int i = 0; i < names.length; i++) names[i] = "شورت " + (i + 1);
+      new AlertDialog.Builder(this).setTitle("المقاطع المصدّرة")
+          .setItems(names, (dialog, index) -> playOutput(outputs.get(index))).show();
+      return;
+    }
+    playOutput(outputs.get(0));
+  }
+
+  private void playOutput(Uri output) {
     try {
-      startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(ExportService.status.outputs.get(0), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+      startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(output, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
     } catch (Exception e) {
       Ui.toast(this, "ما لقيت تطبيق يشغّل الفيديو");
     }
@@ -2438,6 +2758,8 @@ public final class EditorActivity extends Activity {
     timeline.focusSelection();
     onSelection(0, len, true);
     syncEdgeCards();
+    queue.addAll(ClipDraft.load(this, uri, i.durationMs));
+    if (!queue.isEmpty()) editDraft(queue.get(0), false);
     if (ExportService.status.isBusy()) {
       previewResumeMs = timeline.start();
       suspendPreviewForExport();
@@ -2568,7 +2890,13 @@ public final class EditorActivity extends Activity {
       endBox.setText(Ui.timeFine(e));
     }
     if (bubble != null && bubble.getVisibility() == View.VISIBLE) showBubble();
-    if (finished) syncLengthChips();
+    if (finished) {
+      syncLengthChips();
+      if (activeDraft != null) {
+        activeDraft.clip = new Clip(s, e, activeDraft.clip.score);
+        scheduleDraftSave();
+      }
+    }
     overview.invalidate();
   }
 
@@ -2582,7 +2910,7 @@ public final class EditorActivity extends Activity {
     timeline.setSelection(s, s + l);
     timeline.focusSelection();
     onSelection(s, s + l, true);
-    if (signal != null) repick();
+    if (signal != null && activeDraft == null) repick();
   }
 
   private void syncLengthChips() {
@@ -2704,6 +3032,10 @@ public final class EditorActivity extends Activity {
   @Override
   protected void onPause() {
     super.onPause();
+    if (main.hasCallbacks(saveLayers)) {
+      main.removeCallbacks(saveLayers);
+      saveLayers.run();
+    } else if (info != null) persistDrafts();
     if (player != null) player.pause();
   }
 
@@ -2717,6 +3049,8 @@ public final class EditorActivity extends Activity {
   @Override
   protected void onDestroy() {
     cancelAnalysis = true;
+    if (captionCancel != null) captionCancel.set(true);
+    endCaptionProgress();
     thumbsGen.incrementAndGet();
     cancelPanelAnimation();
     if (timelineAnim != null) {

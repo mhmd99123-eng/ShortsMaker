@@ -2,6 +2,10 @@ package com.mohammed.shorts;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.util.ArrayList;
+import java.util.Collections;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Look of the vertical frame. Fields are volatile because the preview's GL thread reads them on
@@ -36,6 +40,9 @@ final class ShortStyle {
   volatile float markSize = .042f;
   volatile float markX = .2f, markY = .075f;
   volatile float markOpacity = .9f;
+  volatile boolean crt;
+  volatile float crtCurve = .50f, crtLines = .35f;
+  volatile CaptionTrack captions = CaptionTrack.EMPTY;
 
   /** Layers on top (immutable list; replaced as a whole when something changes). */
   volatile java.util.List<Layer> layers = java.util.Collections.emptyList();
@@ -48,26 +55,67 @@ final class ShortStyle {
     ShortStyle s = new ShortStyle();
     s.outW = outW;
     s.outH = outH;
-    s.blur = blur;
-    s.dim = dim;
-    s.saturation = saturation;
-    s.zoom = zoom;
-    s.offsetY = offsetY;
-    s.offsetX = offsetX;
-    s.radius = radius;
-    s.shadow = shadow;
-    s.bgMode = bgMode;
-    s.bgColor = bgColor;
-    s.markOn = markOn;
-    s.markText = markText;
-    s.markSize = markSize;
-    s.markX = markX;
-    s.markY = markY;
-    s.markOpacity = markOpacity;
-    s.layers = layers;
+    s.copyAppearanceFrom(this);
+    ArrayList<Layer> copy = new ArrayList<>(layers.size());
+    for (Layer layer : layers) copy.add(layer.copy());
+    s.layers = Collections.unmodifiableList(copy);
     s.layersVersion = layersVersion;
     s.audio = audio;
     s.clock = clock;
+    return s;
+  }
+
+  void copyAppearanceFrom(ShortStyle source) {
+    blur = source.blur; dim = source.dim; saturation = source.saturation;
+    zoom = source.zoom; offsetY = source.offsetY; offsetX = source.offsetX;
+    radius = source.radius; shadow = source.shadow; bgMode = source.bgMode; bgColor = source.bgColor;
+    markOn = source.markOn; markText = source.markText; markSize = source.markSize;
+    markX = source.markX; markY = source.markY; markOpacity = source.markOpacity;
+    crt = source.crt; crtCurve = source.crtCurve; crtLines = source.crtLines;
+    captions = source.captions;
+  }
+
+  JSONObject toJson() throws Exception {
+    JSONObject o = new JSONObject()
+        .put("blur", blur).put("dim", dim).put("saturation", saturation).put("zoom", zoom)
+        .put("offsetY", offsetY).put("offsetX", offsetX).put("radius", radius).put("shadow", shadow)
+        .put("bgMode", bgMode).put("bgColor", bgColor).put("markOn", markOn).put("markText", markText)
+        .put("markSize", markSize).put("markX", markX).put("markY", markY).put("markOpacity", markOpacity)
+        .put("crt", crt).put("crtCurve", crtCurve).put("crtLines", crtLines).put("captions", captions.toJson());
+    JSONArray entries = new JSONArray();
+    for (Layer layer : layers) entries.put(layer.toJson());
+    return o.put("layers", entries);
+  }
+
+  static ShortStyle fromJson(JSONObject o) {
+    ShortStyle s = new ShortStyle();
+    s.blur = (float) o.optDouble("blur", s.blur);
+    s.dim = (float) o.optDouble("dim", s.dim);
+    s.saturation = (float) o.optDouble("saturation", s.saturation);
+    s.zoom = (float) o.optDouble("zoom", s.zoom);
+    s.offsetY = (float) o.optDouble("offsetY", s.offsetY);
+    s.offsetX = (float) o.optDouble("offsetX", s.offsetX);
+    s.radius = (float) o.optDouble("radius", s.radius);
+    s.shadow = (float) o.optDouble("shadow", s.shadow);
+    s.bgMode = o.optInt("bgMode", s.bgMode);
+    s.bgColor = o.optInt("bgColor", s.bgColor);
+    s.markOn = o.optBoolean("markOn", s.markOn);
+    s.markText = o.optString("markText", s.markText);
+    s.markSize = (float) o.optDouble("markSize", s.markSize);
+    s.markX = (float) o.optDouble("markX", s.markX);
+    s.markY = (float) o.optDouble("markY", s.markY);
+    s.markOpacity = (float) o.optDouble("markOpacity", s.markOpacity);
+    s.crt = o.optBoolean("crt", s.crt);
+    s.crtCurve = (float) o.optDouble("crtCurve", s.crtCurve);
+    s.crtLines = (float) o.optDouble("crtLines", s.crtLines);
+    JSONArray entries = o.optJSONArray("layers");
+    ArrayList<Layer> copy = new ArrayList<>();
+    for (int i = 0; entries != null && i < entries.length(); i++) {
+      JSONObject entry = entries.optJSONObject(i);
+      if (entry != null) copy.add(Layer.fromJson(entry));
+    }
+    s.layers = Collections.unmodifiableList(copy);
+    s.captions = CaptionTrack.fromJson(o.optJSONObject("captions"));
     return s;
   }
 
@@ -108,6 +156,9 @@ final class ShortStyle {
     s.markX = p.getFloat("markX", s.markX);
     s.markY = p.getFloat("markY", s.markY);
     s.markOpacity = p.getFloat("markOpacity", s.markOpacity);
+    s.crt = p.getBoolean("crt", s.crt);
+    s.crtCurve = p.getFloat("crtCurve", s.crtCurve);
+    s.crtLines = p.getFloat("crtLines", s.crtLines);
     return s;
   }
 
@@ -130,6 +181,9 @@ final class ShortStyle {
         .putFloat("markX", markX)
         .putFloat("markY", markY)
         .putFloat("markOpacity", markOpacity)
+        .putBoolean("crt", crt)
+        .putFloat("crtCurve", crtCurve)
+        .putFloat("crtLines", crtLines)
         .apply();
   }
 

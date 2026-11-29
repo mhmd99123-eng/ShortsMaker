@@ -2,7 +2,18 @@ plugins { id 'com.android.application' }
 android {
  namespace 'com.mohammed.shorts'
  compileSdk 35
- defaultConfig { applicationId 'com.mohammed.shorts'; minSdk 29; targetSdk 35; versionCode 7; versionName '1.4.2' }
+ defaultConfig {
+  applicationId 'com.mohammed.shorts'; minSdk 29; targetSdk 35; versionCode 8; versionName '1.5.0'
+  ndk { abiFilters 'arm64-v8a', 'x86_64' }
+  externalNativeBuild { cmake {
+   arguments '-DANDROID_STL=c++_static'
+   if (project.hasProperty('whisperSource')) arguments "-DFETCHCONTENT_SOURCE_DIR_WHISPER=${project.property('whisperSource')}"
+  } }
+ }
+ ndkVersion '28.2.13676358'
+ externalNativeBuild { cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' } }
+ androidResources { noCompress += 'bin' }
+ sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/caption-assets'))
  signingConfigs {
   personal {
    // Stable personal key so every CI build installs as an update over the previous one.
@@ -19,6 +30,31 @@ android {
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  lint { abortOnError false }
 }
+
+def captionAssets = layout.buildDirectory.dir('generated/caption-assets')
+def localCaptionModel = providers.gradleProperty('captionModel')
+tasks.register('prepareCaptionModel') {
+ inputs.property('sha256', '818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7')
+ if (localCaptionModel.isPresent()) inputs.file(localCaptionModel.get())
+ outputs.dir(captionAssets)
+ doLast {
+  def model = new File(captionAssets.get().asFile, 'ggml-tiny-q5_1.bin')
+  model.parentFile.mkdirs()
+  def pending = new File(model.parentFile, model.name + '.tmp')
+  try {
+   def source = localCaptionModel.isPresent() ? file(localCaptionModel.get()).toURI().toURL() :
+       new URL('https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin?download=true')
+   def connection = source.openConnection()
+   connection.connectTimeout = 30000
+   connection.readTimeout = 90000
+   connection.inputStream.withCloseable { input -> pending.withOutputStream { output -> output << input } }
+   def digest = java.security.MessageDigest.getInstance('SHA-256').digest(pending.bytes).encodeHex().toString()
+   if (digest != inputs.properties.sha256) throw new GradleException('Whisper model SHA-256 mismatch')
+   java.nio.file.Files.move(pending.toPath(), model.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+  } finally { pending.delete() }
+ }
+}
+tasks.named('preBuild').configure { dependsOn('prepareCaptionModel') }
 dependencies {
  implementation 'androidx.media3:media3-exoplayer:1.6.1'
  implementation 'androidx.media3:media3-transformer:1.6.1'

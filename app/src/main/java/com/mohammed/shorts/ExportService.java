@@ -40,19 +40,21 @@ public final class ExportService extends Service {
   static final Status status = new Status();
   private static ExportService active;
   private static AudioData pendingAudio;
+  private static List<ClipDraft> pendingClips;
 
-  static void requestStart(Context context, Intent request, int total, AudioData audio) {
+  static void requestStart(Context context, Intent request, List<ClipDraft> clips, AudioData audio) {
     if (status.isBusy()) return;
     status.starting = true;
     status.cancelling = false;
     status.completed = false;
     status.error = null;
     status.outputs.clear();
-    status.total = total;
+    status.total = clips.size();
     status.index = 0;
     status.percent = 0;
     status.message = "جارٍ التجهيز…";
     pendingAudio = audio;
+    pendingClips = new ArrayList<>(clips);
     try {
       // The export button is in a visible Activity. Let the service attempt promotion itself.
       // If Android rejects promotion, report the error without leaving a foreground-start deadline.
@@ -62,6 +64,7 @@ public final class ExportService extends Service {
     } catch (RuntimeException e) {
       Log.e(TAG, "Unable to start from the editor", e);
       pendingAudio = null;
+      pendingClips = null;
       status.starting = false;
       status.error = "تعذّر تشغيل خدمة التصدير";
       status.message = status.error;
@@ -78,7 +81,10 @@ public final class ExportService extends Service {
   private boolean backgroundWork;
   private Uri source;
   private String baseName;
-  private List<Clip> clips;
+  private List<ClipDraft> clips;
+  private AudioData exportAudio;
+  private int outputWidth, outputHeight, failures;
+  private String firstFailure;
   private ShortStyle style;
   private boolean cap30;
   private float sourceFps;
@@ -119,6 +125,7 @@ public final class ExportService extends Service {
   public int onStartCommand(Intent intent, int flags, int startId) {
     if (intent == null) {
       pendingAudio = null;
+      pendingClips = null;
       status.starting = false;
       stopSelf();
       return START_NOT_STICKY;
@@ -129,11 +136,12 @@ public final class ExportService extends Service {
       return START_NOT_STICKY;
     }
     if (status.running) return START_NOT_STICKY;
-    AudioData preparedAudio = pendingAudio;
+    exportAudio = pendingAudio;
     pendingAudio = null;
     source = intent.getData();
-    clips = Clip.decode(intent.getLongArrayExtra("clips"));
-    if (source == null || clips.isEmpty()) {
+    clips = pendingClips;
+    pendingClips = null;
+    if (source == null || clips == null || clips.isEmpty()) {
       status.starting = false;
       status.error = "ما وصل فيديو صالح للتصدير";
       status.message = status.error;
@@ -144,6 +152,10 @@ public final class ExportService extends Service {
     cap30 = intent.getBooleanExtra("cap30", false);
     sourceFps = intent.getFloatExtra("sourceFps", 30f);
     cancelled = false;
+    failures = 0;
+    firstFailure = null;
+    outputWidth = intent.getIntExtra("w", 1080);
+    outputHeight = intent.getIntExtra("h", 1920);
     status.starting = false;
     status.running = true;
     try {
@@ -159,36 +171,29 @@ public final class ExportService extends Service {
       finish(null, "تعذّر تشغيل خدمة التصدير (" + e.getClass().getSimpleName() + ")");
       return START_NOT_STICKY;
     }
-    try {
-      style = ShortStyle.load(this);
-      style.outW = intent.getIntExtra("w", 1080);
-      style.outH = intent.getIntExtra("h", 1920);
-      style.layers = Collections.unmodifiableList(Layer.load(this));
-      style.layersVersion = 1;
-      style.audio = preparedAudio;
-    } catch (RuntimeException | OutOfMemoryError e) {
-      Log.e(TAG, "Unable to read export settings", e);
-      finish(null, "تعذّر تجهيز إعدادات التصدير (" + e.getClass().getSimpleName() + ")");
-      return START_NOT_STICKY;
-    }
     boolean needsAudio = false;
-    for (Layer l : style.layers) needsAudio |= l.type == Layer.WAVE;
-    if (needsAudio && preparedAudio == null) {
+    for (ClipDraft draft : clips) {
+      for (Layer layer : draft.style.layers) needsAudio |= layer.type == Layer.WAVE;
+    }
+    if (needsAudio && exportAudio == null) {
       update("جارٍ تجهيز الصوت للموجات…");
       Uri src = source;
-      ShortStyle exportStyle = style;
       backgroundWork = true;
       new Thread(() -> {
+        AudioData decoded = null;
         try {
           long dur = Clip.Info.read(this, src).durationMs;
-          exportStyle.audio = AudioData.load(this, src, dur, new Highlights.Listener() {
+          decoded = AudioData.load(this, src, dur, new Highlights.Listener() {
             public void progress(float f) {}
             public boolean cancelled() { return cancelled; }
           });
         } catch (Exception | OutOfMemoryError e) {
           if (!cancelled) Log.w(TAG, "Unable to prepare audio for the waveform", e);
         }
+        AudioData prepared = decoded;
         main.post(() -> {
+          if (!status.running || active != this) return;
+          exportAudio = prepared;
           backgroundWork = false;
           next();
         });
@@ -204,12 +209,22 @@ public final class ExportService extends Service {
       return;
     }
     if (status.index >= clips.size()) {
-      finish(
-          clips.size() == 1 ? "تم حفظ الشورت في الاستديو" : "تم حفظ " + clips.size() + " شورتات في الاستديو",
-          null);
+      if (failures > 0) {
+        finish(null, "تم حفظ " + status.outputs.size() + " من " + clips.size() + " · " + firstFailure);
+      } else {
+        finish(clips.size() == 1 ? "تم حفظ الشورت في الاستديو"
+            : "تم حفظ " + clips.size() + " شورتات في الاستديو", null);
+      }
       return;
     }
-    Clip c = clips.get(status.index);
+    final int attempt = status.index;
+    ClipDraft draft = clips.get(attempt);
+    Clip c = draft.clip;
+    style = draft.style;
+    style.outW = outputWidth;
+    style.outH = outputHeight;
+    style.layersVersion = 1;
+    style.audio = exportAudio;
     style.clock = new ExportClock(c.startMs);
     status.percent = 0;
     update("شورت " + (status.index + 1) + " من " + status.total + " · جارٍ البدء…");
@@ -233,6 +248,7 @@ public final class ExportService extends Service {
                   new Transformer.Listener() {
                     @Override
                     public void onCompleted(Composition composition, ExportResult result) {
+                      if (!isCurrent(attempt)) return;
                       if (cancelled) {
                         finish("تم الإلغاء", null);
                         return;
@@ -251,9 +267,10 @@ public final class ExportService extends Service {
                     @Override
                     public void onError(
                         Composition composition, ExportResult result, ExportException e) {
+                      if (!isCurrent(attempt)) return;
                       transformer = null;
                       Log.e(TAG, "Encoding failed at " + style.outW + "x" + style.outH, e);
-                      finish(null, encodeError(uhd, e.getErrorCodeName()));
+                      failClip(attempt, encodeError(uhd, e.getErrorCodeName()));
                     }
                   })
               .build();
@@ -283,7 +300,7 @@ public final class ExportService extends Service {
       main.post(poll);
     } catch (RuntimeException | OutOfMemoryError e) {
       Log.e(TAG, "Unable to configure or start the encoder", e);
-      finish(null, encodeError(style.outW == UHD_WIDTH, e.getClass().getSimpleName()));
+      failClip(attempt, encodeError(style.outW == UHD_WIDTH, e.getClass().getSimpleName()));
     }
   }
 
@@ -325,7 +342,7 @@ public final class ExportService extends Service {
       if (width == UHD_WIDTH) {
         Clip.Info actual = Clip.Info.read(this, Uri.fromFile(encoded));
         if (actual.width != width || actual.height != height) {
-          main.post(() -> finish(null, uhdError()));
+          main.post(() -> failClip(index, uhdError()));
           return;
         }
       }
@@ -364,7 +381,7 @@ public final class ExportService extends Service {
       Uri done = output;
       main.post(
           () -> {
-            if (!status.running || active != this) return;
+            if (!isCurrent(index)) return;
             backgroundWork = false;
             encoded.delete();
             status.outputs.add(done);
@@ -377,8 +394,28 @@ public final class ExportService extends Service {
           getContentResolver().delete(output, null, null);
         } catch (Exception ignored) {
         }
-      main.post(() -> finish(null, "تعذّر حفظ الشورت: " + e.getMessage()));
+      main.post(() -> failClip(index, "تعذّر حفظ الشورت: " + e.getMessage()));
     }
+  }
+
+  private boolean isCurrent(int index) {
+    return status.running && active == this && status.index == index;
+  }
+
+  private void failClip(int index, String error) {
+    if (!isCurrent(index)) return;
+    if (cancelled) {
+      finish("تم الإلغاء", null);
+      return;
+    }
+    main.removeCallbacks(poll);
+    backgroundWork = false;
+    if (firstFailure == null) firstFailure = "المقطع " + (index + 1) + " · " + error;
+    failures++;
+    status.index++;
+    stopEncoder();
+    if (temp != null) temp.delete();
+    main.post(this::next);
   }
 
   private void update(String text) {
@@ -403,6 +440,9 @@ public final class ExportService extends Service {
     status.message = error != null ? error : message;
     backgroundWork = false;
     stopEncoder();
+    clips = null;
+    style = null;
+    exportAudio = null;
     main.removeCallbacks(poll);
     if (temp != null) temp.delete();
     try {

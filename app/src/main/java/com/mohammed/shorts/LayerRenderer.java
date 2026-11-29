@@ -4,6 +4,10 @@ import android.graphics.*;
 import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.TextDirectionHeuristics;
+import android.text.style.ForegroundColorSpan;
 import java.io.File;
 import java.util.HashMap;
 import java.util.List;
@@ -144,6 +148,38 @@ final class LayerRenderer {
     if (l.shadow && l.stroke <= 0) paint.setShadowLayer(th * .12f, 0, th * .05f, (alpha * 6 / 10) << 24);
     else paint.clearShadowLayer();
     sl.draw(c);
+  }
+
+  void drawCaption(Canvas canvas, int width, int height, CaptionTrack track, CaptionTrack.Cue cue,
+      int activeWord) {
+    TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    paint.setTypeface(Fonts.get(track.font));
+    paint.setTextSize(width * track.size);
+    paint.setColor(0xffffffff);
+    SpannableString text = new SpannableString(cue.text);
+    if (activeWord >= 0) {
+      CaptionTrack.Word word = cue.words.get(activeWord);
+      text.setSpan(new ForegroundColorSpan(0xffffdd72), word.from, word.to,
+          Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+    int box = (int) Math.min(width * .84f, Math.ceil(paint.measureText(cue.text)) + 4);
+    if (box < 1) return;
+    StaticLayout layout = StaticLayout.Builder.obtain(text, 0, text.length(), paint, box)
+        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+        .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_RTL)
+        .setIncludePad(true).build();
+    float x = (width - box) / 2f;
+    float y = Math.max(height * .08f, height * .76f - layout.getHeight() / 2f);
+    float padding = width * .023f;
+    p.setShader(null);
+    p.setColor(0xb8000000);
+    p.setStyle(Paint.Style.FILL);
+    r.set(x - padding, y - padding / 2, x + box + padding, y + layout.getHeight() + padding / 2);
+    canvas.drawRoundRect(r, padding, padding, p);
+    int saved = canvas.save();
+    canvas.translate(x, y);
+    layout.draw(canvas);
+    canvas.restoreToCount(saved);
   }
 
   private void drawBitmap(Canvas c, Layer l, int W, Bitmap b) {
