@@ -38,6 +38,7 @@ public final class EditorActivity extends Activity {
   private static final String[] TOOL_ICONS = {"scissors", "magic", "plus", "sliders", "text", "stack"};
   private static final float PANEL_MINI = .26f, PANEL_MID = .40f, PANEL_MAX = .60f;
   private static final float TRIM_PANEL_HEIGHT = .30f;
+  private static final int[] EXPORT_WIDTHS = {720, 1080, 1440, ExportService.UHD_WIDTH};
 
   private final Handler main = new Handler(Looper.getMainLooper());
   private final ExecutorService io = Executors.newFixedThreadPool(2);
@@ -106,8 +107,9 @@ public final class EditorActivity extends Activity {
   private boolean cap30 = false;
   private View scrim;
   private LinearLayout sheet, sheetSettings, sheetProgress;
-  private TextView sheetSummary, sheetText, sheetAction, sheetCancel;
+  private TextView sheetSummary, sheetFormat, sheetText, sheetAction, sheetCancel;
   private Ui.Progress sheetBar;
+  private List<Clip> exportingClips = Collections.emptyList();
 
   @Override
   protected void onCreate(Bundle b) {
@@ -126,6 +128,7 @@ public final class EditorActivity extends Activity {
     SharedPreferences p = getSharedPreferences("editor", 0);
     clipLen = p.getLong("clipLen", 60_000);
     quality = p.getInt("quality", 1);
+    if (quality < 0 || quality >= EXPORT_WIDTHS.length) quality = 1;
     cap30 = p.getBoolean("cap30", false);
     buildUi();
     io.execute(
@@ -2205,7 +2208,7 @@ public final class EditorActivity extends Activity {
     scrim = new View(this);
     scrim.setBackgroundColor(0x99000000);
     scrim.setVisibility(View.GONE);
-    scrim.setOnClickListener(v -> { if (!ExportService.status.running) hideSheet(); });
+    scrim.setOnClickListener(v -> hideSheet());
     root.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
 
     sheet = Ui.column(this);
@@ -2226,14 +2229,15 @@ public final class EditorActivity extends Activity {
     sheetSettings = Ui.column(this);
     sheetSettings.addView(Ui.text(this, "الدقة", 14, Ui.TEXT), Ui.lp(-1, -2, dp(14)));
     LinearLayout qr = Ui.row(this);
-    String[] qn = {"720p", "1080p ⭐", "1440p"};
+    String[] qn = {"720p", "1080p", "1440p", "4K"};
     List<TextView> qc = new ArrayList<>();
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < EXPORT_WIDTHS.length; i++) {
       int k = i;
       TextView chip = Ui.chip(this, qn[i], null);
       chip.setOnClickListener(v -> {
         quality = k;
         for (int j = 0; j < qc.size(); j++) Ui.select(qc.get(j), j == k);
+        updateExportFormat();
         saveEditorPrefs();
       });
       qc.add(chip);
@@ -2243,9 +2247,13 @@ public final class EditorActivity extends Activity {
       qr.addView(chip, lp);
     }
     sheetSettings.addView(qr, Ui.lp(-1, -2, dp(8)));
+    sheetFormat = Ui.text(this, "", 12, Ui.MUTED);
+    sheetFormat.setTextDirection(View.TEXT_DIRECTION_LTR);
+    sheetSettings.addView(sheetFormat, Ui.lp(-1, -2, dp(5)));
+    updateExportFormat();
     sheetSettings.addView(Ui.text(this, "عدد الإطارات", 14, Ui.TEXT), Ui.lp(-1, -2, dp(14)));
     LinearLayout fr = Ui.row(this);
-    String[] fn = {"مثل الأصل", "30 إطار"};
+    String[] fn = {"مثل الأصل", "حتى 30 إطار/ث"};
     List<TextView> fc = new ArrayList<>();
     for (int i = 0; i < 2; i++) {
       boolean k = i == 1;
@@ -2272,7 +2280,10 @@ public final class EditorActivity extends Activity {
     sheetText = Ui.text(this, "", 14, Ui.MUTED);
     sheetProgress.addView(sheetText, Ui.lp(-1, -2, dp(10)));
     LinearLayout row = Ui.row(this);
-    sheetAction = Ui.primary(this, "شغّل", "play", this::openOutput);
+    sheetAction = Ui.primary(this, "بالخلفية", "down", () -> {
+      if (ExportService.status.isBusy()) hideSheet();
+      else openOutput();
+    });
     sheetCancel = Ui.ghost(this, "إلغاء", null, this::cancelOrClose);
     row.addView(sheetAction, new LinearLayout.LayoutParams(0, dp(50), 1));
     LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, dp(50), 1);
@@ -2285,6 +2296,11 @@ public final class EditorActivity extends Activity {
     sheet.setVisibility(View.GONE);
   }
 
+  private void updateExportFormat() {
+    int width = EXPORT_WIDTHS[quality];
+    sheetFormat.setText(width + " × " + width * 16 / 9 + " · MP4");
+  }
+
   private List<Clip> clipsToExport() {
     return queue.isEmpty() ? Collections.singletonList(new Clip(timeline.start(), timeline.end(), -1)) : new ArrayList<>(queue);
   }
@@ -2293,7 +2309,7 @@ public final class EditorActivity extends Activity {
     if (info == null) return;
     if (player != null) player.pause();
     hideBubble();
-    if (ExportService.status.running) {
+    if (ExportService.status.isBusy()) {
       showSheet(true);
       return;
     }
@@ -2318,23 +2334,28 @@ public final class EditorActivity extends Activity {
       sheet.animate().translationY(0).setDuration(420).setInterpolator(Ui.EASE).start();
     }
     main.removeCallbacks(sheetPoll);
-    if (progress) main.post(sheetPoll);
+    if (progress) {
+      sheetAction.setText("بالخلفية");
+      Ui.icon(sheetAction, "down", 0xffffffff, 20);
+      sheetAction.setVisibility(View.VISIBLE);
+      main.post(sheetPoll);
+    }
   }
 
   private void hideSheet() {
-    main.removeCallbacks(sheetPoll);
+    if (!ExportService.status.isBusy()) main.removeCallbacks(sheetPoll);
     scrim.animate().alpha(0f).setDuration(220).withEndAction(() -> scrim.setVisibility(View.GONE)).start();
     sheet.animate().translationY(sheet.getHeight() + dp(40)).setDuration(300).setInterpolator(Ui.EASE)
         .withEndAction(() -> sheet.setVisibility(View.GONE)).start();
   }
 
   private void startExport() {
-    if (info == null || ExportService.status.running) return;
+    if (info == null || ExportService.status.isBusy()) return;
     List<Clip> clips = clipsToExport();
     style.save(this);
     main.removeCallbacks(saveLayers);
     Layer.save(this, layers);
-    int w = quality == 0 ? 720 : quality == 1 ? 1080 : 1440;
+    int w = EXPORT_WIDTHS[quality];
     Intent i =
         new Intent(this, ExportService.class)
             .setData(uri)
@@ -2342,17 +2363,11 @@ public final class EditorActivity extends Activity {
             .putExtra("clips", Clip.encode(clips))
             .putExtra("name", name)
             .putExtra("cap30", cap30)
+            .putExtra("sourceFps", info.fps)
             .putExtra("w", w)
             .putExtra("h", w * 16 / 9);
-    startForegroundService(i);
-    ExportService.Status st = ExportService.status;
-    st.running = true;
-    st.total = clips.size();
-    st.index = 0;
-    st.percent = 0;
-    st.error = null;
-    st.outputs.clear();
-    st.message = "جارٍ التجهيز…";
+    exportingClips = new ArrayList<>(queue);
+    ExportService.requestStart(this, i, clips.size());
     sheetText.setTextColor(Ui.MUTED);
     showSheet(true);
   }
@@ -2360,36 +2375,36 @@ public final class EditorActivity extends Activity {
   private final Runnable sheetPoll = new Runnable() {
     public void run() {
       ExportService.Status st = ExportService.status;
-      if (st.running) {
+      if (st.isBusy()) {
         float overall = (st.index + st.percent / 100f) / Math.max(1, st.total);
         sheetBar.set(overall, st.percent == 0 && st.index == 0);
         sheetText.setText(st.message);
-        sheetAction.setVisibility(View.GONE);
-        sheetCancel.setText("إلغاء");
+        sheetCancel.setEnabled(st.running && !st.cancelling);
+        sheetCancel.setText(st.cancelling ? "جارٍ الإلغاء…" : "إلغاء");
         main.postDelayed(this, 300);
       } else {
-        sheetBar.set(st.error == null ? 1f : 0f, false);
+        sheetBar.set(st.completed ? 1f : st.index / (float) Math.max(1, st.total), false);
         sheetText.setText(st.message);
         sheetText.setTextColor(st.error == null ? Ui.TEXT : Ui.DANGER);
         sheetAction.setVisibility(st.outputs.isEmpty() ? View.GONE : View.VISIBLE);
         sheetAction.setText(st.outputs.size() > 1 ? "شغّل الأول" : "شغّل");
-        sheetCancel.setText("تم");
-        if (st.error == null && !st.outputs.isEmpty() && !queue.isEmpty()) {
-          queue.clear();
-          renderQueue();
-        }
+        Ui.icon(sheetAction, "play", 0xffffffff, 20);
+        sheetCancel.setEnabled(true);
+        sheetCancel.setText(st.error == null ? "تم" : "إعدادات التصدير");
+        if (st.completed && queue.removeAll(exportingClips)) renderQueue();
+        exportingClips = Collections.emptyList();
       }
     }
   };
 
   private void cancelOrClose() {
     if (ExportService.status.running) {
-      startService(new Intent(this, ExportService.class).setAction("cancel"));
-      ExportService.status.running = false;
-      ExportService.status.message = "تم الإلغاء";
-      main.postDelayed(sheetPoll, 150);
-    } else {
-      hideSheet();
+      ExportService.requestCancel();
+      main.removeCallbacks(sheetPoll);
+      main.post(sheetPoll);
+    } else if (!ExportService.status.isBusy()) {
+      if (ExportService.status.error != null) openExportSheet();
+      else hideSheet();
     }
   }
 
@@ -2421,7 +2436,7 @@ public final class EditorActivity extends Activity {
     setupPlayer();
     loadThumbs();
     loadAudio();
-    if (ExportService.status.running) showSheet(true);
+    if (ExportService.status.isBusy()) showSheet(true);
   }
 
   private void setupPlayer() {
@@ -2640,7 +2655,7 @@ public final class EditorActivity extends Activity {
   @SuppressWarnings("deprecation")
   public void onBackPressed() {
     if (fullscreen) toggleFullscreen();
-    else if (sheet != null && sheet.getVisibility() == View.VISIBLE && !ExportService.status.running) hideSheet();
+    else if (sheet != null && sheet.getVisibility() == View.VISIBLE) hideSheet();
     else if (openTool >= 0) closePanel();
     else super.onBackPressed();
   }
@@ -2654,7 +2669,7 @@ public final class EditorActivity extends Activity {
   @Override
   protected void onResume() {
     super.onResume();
-    if (sheet != null && ExportService.status.running) showSheet(true);
+    if (sheet != null && sheet.getVisibility() == View.VISIBLE && ExportService.status.isBusy()) showSheet(true);
   }
 
   @Override
