@@ -58,6 +58,8 @@ public final class EditorActivity extends Activity {
   private LinearLayout timelineRows;
   private FrameLayout previewArea, previewBox;
   private TextureView texture;
+  private TextView previewExportMessage;
+  private long previewResumeMs;
   private ImageView playIcon;
   private TextView counter, rangeText, lengthPill;
   private TimelineView timeline;
@@ -209,6 +211,11 @@ public final class EditorActivity extends Activity {
     previewBox.setClipToOutline(true);
     texture = new TextureView(this);
     previewBox.addView(texture, new FrameLayout.LayoutParams(-1, -1));
+    previewExportMessage = Ui.text(this, "المعاينة متوقفة أثناء التصدير", 13, Ui.MUTED);
+    previewExportMessage.setGravity(Gravity.CENTER);
+    previewExportMessage.setPadding(dp(12), 0, dp(12), 0);
+    previewExportMessage.setVisibility(View.GONE);
+    previewBox.addView(previewExportMessage, new FrameLayout.LayoutParams(-1, -1));
     playIcon = new ImageView(this);
     playIcon.setImageDrawable(new Ui.Glyph("play", 0xffffffff));
     playIcon.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -2313,6 +2320,7 @@ public final class EditorActivity extends Activity {
       showSheet(true);
       return;
     }
+    restorePreviewAfterExport();
     List<Clip> clips = clipsToExport();
     long total = 0;
     for (Clip c : clips) total += c.length();
@@ -2343,7 +2351,7 @@ public final class EditorActivity extends Activity {
   }
 
   private void hideSheet() {
-    if (!ExportService.status.isBusy()) main.removeCallbacks(sheetPoll);
+    if (!ExportService.status.isBusy() && player != null) main.removeCallbacks(sheetPoll);
     scrim.animate().alpha(0f).setDuration(220).withEndAction(() -> scrim.setVisibility(View.GONE)).start();
     sheet.animate().translationY(sheet.getHeight() + dp(40)).setDuration(300).setInterpolator(Ui.EASE)
         .withEndAction(() -> sheet.setVisibility(View.GONE)).start();
@@ -2367,7 +2375,8 @@ public final class EditorActivity extends Activity {
             .putExtra("w", w)
             .putExtra("h", w * 16 / 9);
     exportingClips = new ArrayList<>(queue);
-    ExportService.requestStart(this, i, clips.size());
+    suspendPreviewForExport();
+    ExportService.requestStart(this, i, clips.size(), audio);
     sheetText.setTextColor(Ui.MUTED);
     showSheet(true);
   }
@@ -2383,6 +2392,7 @@ public final class EditorActivity extends Activity {
         sheetCancel.setText(st.cancelling ? "جارٍ الإلغاء…" : "إلغاء");
         main.postDelayed(this, 300);
       } else {
+        restorePreviewAfterExport();
         sheetBar.set(st.completed ? 1f : st.index / (float) Math.max(1, st.total), false);
         sheetText.setText(st.message);
         sheetText.setTextColor(st.error == null ? Ui.TEXT : Ui.DANGER);
@@ -2433,14 +2443,42 @@ public final class EditorActivity extends Activity {
     timeline.focusSelection();
     onSelection(0, len, true);
     syncEdgeCards();
-    setupPlayer();
+    if (ExportService.status.isBusy()) {
+      previewResumeMs = timeline.start();
+      suspendPreviewForExport();
+    } else {
+      setupPlayer(timeline.start());
+    }
     loadThumbs();
     loadAudio();
     if (ExportService.status.isBusy()) showSheet(true);
   }
 
-  private void setupPlayer() {
-    player = new ExoPlayer.Builder(this).build();
+  private void suspendPreviewForExport() {
+    main.removeCallbacks(tick);
+    ExoPlayer preview = player;
+    if (preview != null) {
+      previewResumeMs = preview.getCurrentPosition();
+      player = null;
+      preview.release();
+    }
+    texture.setVisibility(View.INVISIBLE);
+    playIcon.setVisibility(View.INVISIBLE);
+    previewExportMessage.setVisibility(View.VISIBLE);
+  }
+
+  private void restorePreviewAfterExport() {
+    if (info != null && player == null && !ExportService.status.isBusy()) {
+      setupPlayer(previewResumeMs);
+    }
+  }
+
+  private void setupPlayer(long positionMs) {
+    ExoPlayer preview = new ExoPlayer.Builder(this).build();
+    player = preview;
+    previewExportMessage.setVisibility(View.GONE);
+    texture.setVisibility(View.VISIBLE);
+    playIcon.setVisibility(View.VISIBLE);
     style.clock = clock;
     if (effectsOn) player.setVideoEffects(Collections.singletonList(new ShortFrameEffect(style)));
     player.setVideoTextureView(texture);
@@ -2449,26 +2487,28 @@ public final class EditorActivity extends Activity {
         new Player.Listener() {
           @Override
           public void onIsPlayingChanged(boolean playing) {
+            if (player != preview) return;
             playIcon.setImageDrawable(new Ui.Glyph(playing ? "pause" : "play", 0xffffffff));
             playIcon.animate().alpha(playing ? 0f : 1f).scaleX(playing ? .8f : 1f).scaleY(playing ? .8f : 1f).setDuration(220).start();
           }
 
           @Override
           public void onPlayerError(PlaybackException error) {
+            if (player != preview) return;
             if (effectsOn) {
               effectsOn = false;
-              long pos = player.getCurrentPosition();
-              player.release();
-              setupPlayer();
-              player.seekTo(pos);
+              long pos = preview.getCurrentPosition();
+              player = null;
+              preview.release();
+              setupPlayer(pos);
               Ui.toast(EditorActivity.this, "المعاينة بدون الغباش على هذا الجهاز — التصدير يطلع طبيعي");
             } else {
               Ui.toast(EditorActivity.this, "تعذّر تشغيل الفيديو: " + error.getErrorCodeName());
             }
           }
         });
-    player.prepare();
-    player.seekTo(timeline.start());
+    preview.seekTo(Math.max(timeline.start(), Math.min(positionMs, timeline.end() - 1)));
+    preview.prepare();
     main.removeCallbacks(tick);
     main.post(tick);
   }
@@ -2669,6 +2709,7 @@ public final class EditorActivity extends Activity {
   @Override
   protected void onResume() {
     super.onResume();
+    restorePreviewAfterExport();
     if (sheet != null && sheet.getVisibility() == View.VISIBLE && ExportService.status.isBusy()) showSheet(true);
   }
 

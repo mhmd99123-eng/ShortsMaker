@@ -27,7 +27,8 @@ final class AudioData {
   /** RMS normalised 0…1 for the visuals. */
   private float rmsScale = 1;
 
-  static AudioData load(Context c, Uri uri, long durationMs, Highlights.Listener l) throws Exception {
+  static synchronized AudioData load(Context c, Uri uri, long durationMs, Highlights.Listener l) throws Exception {
+    if (l.cancelled()) throw new InterruptedException();
     File cache = new File(c.getCacheDir(), "audio-" + Integer.toHexString((uri.toString() + "|" + durationMs).hashCode()) + ".bin");
     AudioData cached = read(cache);
     if (cached != null) {

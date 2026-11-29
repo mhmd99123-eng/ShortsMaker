@@ -234,12 +234,18 @@ final class ShortFrameEffect implements GlEffect {
         int markPx = Math.round(style.markSize * outW);
         String key = text + "|" + markPx;
         if (markTex == -1 || !key.equals(markKey)) {
-          if (markTex != -1) GlUtil.deleteTexture(markTex);
+          if (markTex != -1) {
+            GlUtil.deleteTexture(markTex);
+            markTex = -1;
+          }
           android.graphics.Bitmap mb = ShortStyle.markBitmap(text, markPx);
-          markW = mb.getWidth();
-          markH = mb.getHeight();
-          markTex = GlUtil.createTexture(mb);
-          mb.recycle();
+          try {
+            markW = mb.getWidth();
+            markH = mb.getHeight();
+            markTex = GlUtil.createTexture(mb);
+          } finally {
+            mb.recycle();
+          }
           markKey = key;
         }
         float mcx = style.markX * outW, mcy = (1f - style.markY) * outH;
@@ -251,8 +257,13 @@ final class ShortFrameEffect implements GlEffect {
           boolean animated = false;
           for (Layer l : layers) animated |= l.animated();
           int version = style.layersVersion;
-          if (layerBitmap == null) {
-            layerBitmap = android.graphics.Bitmap.createBitmap(outW, outH, android.graphics.Bitmap.Config.ARGB_8888);
+          // Animated overlays are uploaded every frame. Keep that upload at 1080p or below;
+          // the shader still composes the original video at the selected output resolution.
+          int layerW = animated ? Math.min(outW, 1080) : outW;
+          int layerH = (int) ((long) outH * layerW / outW);
+          if (layerBitmap == null || layerBitmap.getWidth() != layerW || layerBitmap.getHeight() != layerH) {
+            releaseLayers();
+            layerBitmap = android.graphics.Bitmap.createBitmap(layerW, layerH, android.graphics.Bitmap.Config.ARGB_8888);
             layerCanvas = new android.graphics.Canvas(layerBitmap);
             layerTex = GlUtil.createTexture(layerBitmap);
           }
@@ -262,7 +273,7 @@ final class ShortFrameEffect implements GlEffect {
             LayerRenderer.Clock clock = style.clock;
             long media = clock == null ? presentationTimeUs / 1000 : clock.mediaMs(presentationTimeUs);
             long clipStart = clock == null ? 0 : clock.clipStartMs();
-            renderer.draw(layerCanvas, outW, outH, layers, media, media - clipStart, style.audio);
+            renderer.draw(layerCanvas, layerW, layerH, layers, media, media - clipStart, style.audio);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, layerTex);
             android.opengl.GLUtils.texSubImage2D(GLES20.GL_TEXTURE_2D, 0, 0, 0, layerBitmap);
             GlUtil.checkGlError();
@@ -306,7 +317,18 @@ final class ShortFrameEffect implements GlEffect {
         draw(compose);
       } catch (GlUtil.GlException e) {
         throw new VideoFrameProcessingException(e, presentationTimeUs);
+      } catch (OutOfMemoryError e) {
+        throw new VideoFrameProcessingException(e, presentationTimeUs);
       }
+    }
+
+    private void releaseLayers() throws GlUtil.GlException {
+      if (layerTex != -1) GlUtil.deleteTexture(layerTex);
+      layerTex = -1;
+      if (layerBitmap != null) layerBitmap.recycle();
+      layerBitmap = null;
+      layerCanvas = null;
+      drawnVersion = -1;
     }
 
     @Override
@@ -315,8 +337,7 @@ final class ShortFrameEffect implements GlEffect {
       try {
         releaseSmall();
         if (markTex != -1) GlUtil.deleteTexture(markTex);
-        if (layerTex != -1) GlUtil.deleteTexture(layerTex);
-        if (layerBitmap != null) layerBitmap.recycle();
+        releaseLayers();
         renderer.release();
         down.delete();
         blur.delete();

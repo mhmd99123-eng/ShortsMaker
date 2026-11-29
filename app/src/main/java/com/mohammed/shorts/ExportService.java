@@ -7,6 +7,7 @@ import android.content.pm.ServiceInfo;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
+import android.util.Log;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -21,6 +22,7 @@ public final class ExportService extends Service {
   static final int UHD_WIDTH = 2160;
   static final String CHANNEL = "export";
   static final int NOTE = 81, NOTE_DONE = 82;
+  private static final String TAG = "ShortsMakerExport";
 
   /** What the editor shows while exporting. Read on the UI thread only. */
   static final class Status {
@@ -37,8 +39,9 @@ public final class ExportService extends Service {
 
   static final Status status = new Status();
   private static ExportService active;
+  private static AudioData pendingAudio;
 
-  static void requestStart(Context context, Intent request, int total) {
+  static void requestStart(Context context, Intent request, int total, AudioData audio) {
     if (status.isBusy()) return;
     status.starting = true;
     status.cancelling = false;
@@ -49,9 +52,16 @@ public final class ExportService extends Service {
     status.index = 0;
     status.percent = 0;
     status.message = "جارٍ التجهيز…";
+    pendingAudio = audio;
     try {
-      context.startForegroundService(request);
+      // The export button is in a visible Activity. Let the service attempt promotion itself.
+      // If Android rejects promotion, report the error without leaving a foreground-start deadline.
+      if (context.startService(request) == null) {
+        throw new IllegalStateException("Export service is unavailable");
+      }
     } catch (RuntimeException e) {
+      Log.e(TAG, "Unable to start from the editor", e);
+      pendingAudio = null;
       status.starting = false;
       status.error = "تعذّر تشغيل خدمة التصدير";
       status.message = status.error;
@@ -74,7 +84,6 @@ public final class ExportService extends Service {
   private float sourceFps;
   private File temp;
   private long clipStartedAt;
-  private boolean needsAudio;
 
   /** Media time for the layers: the clip's start plus the time since its first frame. */
   private static final class ExportClock implements LayerRenderer.Clock {
@@ -104,23 +113,24 @@ public final class ExportService extends Service {
   public void onCreate() {
     super.onCreate();
     active = this;
-    getSystemService(NotificationManager.class)
-        .createNotificationChannel(
-            new NotificationChannel(CHANNEL, "تصدير الشورتات", NotificationManager.IMPORTANCE_LOW));
   }
 
   @Override
   public int onStartCommand(Intent intent, int flags, int startId) {
     if (intent == null) {
+      pendingAudio = null;
       status.starting = false;
       stopSelf();
       return START_NOT_STICKY;
     }
     if ("cancel".equals(intent.getAction())) {
-      cancel();
+      if (status.running) cancel();
+      else if (!status.starting) stopSelf(startId);
       return START_NOT_STICKY;
     }
     if (status.running) return START_NOT_STICKY;
+    AudioData preparedAudio = pendingAudio;
+    pendingAudio = null;
     source = intent.getData();
     clips = Clip.decode(intent.getLongArrayExtra("clips"));
     if (source == null || clips.isEmpty()) {
@@ -137,22 +147,33 @@ public final class ExportService extends Service {
     status.starting = false;
     status.running = true;
     try {
+      getSystemService(NotificationManager.class)
+          .createNotificationChannel(
+              new NotificationChannel(CHANNEL, "تصدير الشورتات", NotificationManager.IMPORTANCE_LOW));
       Notification n = notification(status.message, -1);
       if (Build.VERSION.SDK_INT >= 35)
         startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING);
       else startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
     } catch (RuntimeException e) {
-      finish(null, "تعذّر تشغيل خدمة التصدير");
+      Log.e(TAG, "Unable to promote export service", e);
+      finish(null, "تعذّر تشغيل خدمة التصدير (" + e.getClass().getSimpleName() + ")");
       return START_NOT_STICKY;
     }
-    style = ShortStyle.load(this);
-    style.outW = intent.getIntExtra("w", 1080);
-    style.outH = intent.getIntExtra("h", 1920);
-    style.layers = java.util.Collections.unmodifiableList(Layer.load(this));
-    style.layersVersion = 1;
-    needsAudio = false;
+    try {
+      style = ShortStyle.load(this);
+      style.outW = intent.getIntExtra("w", 1080);
+      style.outH = intent.getIntExtra("h", 1920);
+      style.layers = Collections.unmodifiableList(Layer.load(this));
+      style.layersVersion = 1;
+      style.audio = preparedAudio;
+    } catch (RuntimeException | OutOfMemoryError e) {
+      Log.e(TAG, "Unable to read export settings", e);
+      finish(null, "تعذّر تجهيز إعدادات التصدير (" + e.getClass().getSimpleName() + ")");
+      return START_NOT_STICKY;
+    }
+    boolean needsAudio = false;
     for (Layer l : style.layers) needsAudio |= l.type == Layer.WAVE;
-    if (needsAudio) {
+    if (needsAudio && preparedAudio == null) {
       update("جارٍ تجهيز الصوت للموجات…");
       Uri src = source;
       ShortStyle exportStyle = style;
@@ -164,7 +185,8 @@ public final class ExportService extends Service {
             public void progress(float f) {}
             public boolean cancelled() { return cancelled; }
           });
-        } catch (Exception ignored) {
+        } catch (Exception | OutOfMemoryError e) {
+          if (!cancelled) Log.w(TAG, "Unable to prepare audio for the waveform", e);
         }
         main.post(() -> {
           backgroundWork = false;
@@ -229,7 +251,9 @@ public final class ExportService extends Service {
                     @Override
                     public void onError(
                         Composition composition, ExportResult result, ExportException e) {
-                      finish(null, uhd ? uhdError() : "تعذّر التصدير على هذا الجهاز (" + e.getErrorCodeName() + ")");
+                      transformer = null;
+                      Log.e(TAG, "Encoding failed at " + style.outW + "x" + style.outH, e);
+                      finish(null, encodeError(uhd, e.getErrorCodeName()));
                     }
                   })
               .build();
@@ -257,8 +281,9 @@ public final class ExportService extends Service {
       clipStartedAt = SystemClock.elapsedRealtime();
       transformer.start(composition, temp.getAbsolutePath());
       main.post(poll);
-    } catch (Exception e) {
-      finish(null, style.outW == UHD_WIDTH ? uhdError() : "تعذّر بدء التصدير: " + e.getMessage());
+    } catch (RuntimeException | OutOfMemoryError e) {
+      Log.e(TAG, "Unable to configure or start the encoder", e);
+      finish(null, encodeError(style.outW == UHD_WIDTH, e.getClass().getSimpleName()));
     }
   }
 
@@ -286,6 +311,10 @@ public final class ExportService extends Service {
 
   private static String uhdError() {
     return "تعذّر التصدير بدقة 4K. جرّب حتى 30 إطار/ث أو اختر 1440p.";
+  }
+
+  private static String encodeError(boolean uhd, String code) {
+    return (uhd ? uhdError() : "تعذّر التصدير على هذا الجهاز") + "\n(" + code + ")";
   }
 
   /** Copies the finished file into Movies/ShortsMaker so it shows up in the gallery. */
@@ -354,7 +383,11 @@ public final class ExportService extends Service {
 
   private void update(String text) {
     status.message = text;
-    postNotification(NOTE, notification(text, status.percent));
+    try {
+      postNotification(NOTE, notification(text, status.percent));
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Unable to update the export notification", e);
+    }
   }
 
   private void finish(String message, String error) {
@@ -369,21 +402,26 @@ public final class ExportService extends Service {
     status.error = error;
     status.message = error != null ? error : message;
     backgroundWork = false;
-    transformer = null;
+    stopEncoder();
     main.removeCallbacks(poll);
     if (temp != null) temp.delete();
-    stopForeground(STOP_FOREGROUND_REMOVE);
-    if (!cancelled) {
-      Notification.Builder b =
-          new Notification.Builder(this, CHANNEL)
-              .setSmallIcon(android.R.drawable.stat_sys_download_done)
-              .setContentTitle(error != null ? "ما اكتمل التصدير" : "الشورتات جاهزة")
-              .setContentText(status.message)
-              .setAutoCancel(true)
-              .setContentIntent(openApp());
-      postNotification(NOTE_DONE, b.build());
+    try {
+      stopForeground(STOP_FOREGROUND_REMOVE);
+      if (!cancelled) {
+        Notification.Builder b =
+            new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(error != null ? "ما اكتمل التصدير" : "الشورتات جاهزة")
+                .setContentText(status.message)
+                .setAutoCancel(true)
+                .setContentIntent(openApp());
+        postNotification(NOTE_DONE, b.build());
+      }
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Unable to finish the export notification", e);
+    } finally {
+      stopSelf();
     }
-    stopSelf();
   }
 
   private void cancel() {
@@ -394,8 +432,18 @@ public final class ExportService extends Service {
       update("جارٍ إلغاء التصدير…");
       return;
     }
-    if (transformer != null) transformer.cancel();
     finish("تم الإلغاء", null);
+  }
+
+  private void stopEncoder() {
+    Transformer current = transformer;
+    transformer = null;
+    if (current == null) return;
+    try {
+      current.cancel();
+    } catch (RuntimeException e) {
+      Log.w(TAG, "Unable to release the encoder", e);
+    }
   }
 
   private PendingIntent openApp() {
@@ -439,7 +487,7 @@ public final class ExportService extends Service {
     main.removeCallbacksAndMessages(null);
     if (active == this && status.running) {
       cancelled = true;
-      if (transformer != null) transformer.cancel();
+      stopEncoder();
       status.running = false;
       status.cancelling = false;
       status.error = "توقّف التصدير";
