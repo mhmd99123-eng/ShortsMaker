@@ -258,11 +258,15 @@ public final class EditorActivity extends Activity {
           }
 
           public void seek(long ms, boolean finished) {
-            if (player == null) return;
-            player.setSeekParameters(finished ? SeekParameters.EXACT : SeekParameters.CLOSEST_SYNC);
-            player.seekTo(ms);
-            clock.seek(ms);
-            timeline.setPlayhead(ms);
+            if (player != null) {
+              if (player.getPlayWhenReady()) player.pause();
+              player.setSeekParameters(finished ? SeekParameters.EXACT : SeekParameters.CLOSEST_SYNC);
+              player.seekTo(Math.min(ms, timeline.duration() - 1));
+            } else {
+              previewResumeMs = ms;
+            }
+            clock.update(ms, false, timeline.start());
+            updateTimelinePosition(ms);
           }
 
           public void handleTouched(int h, boolean released) {
@@ -273,15 +277,6 @@ public final class EditorActivity extends Activity {
             requestDetailThumbs();
           }
         });
-    overview.setJump(
-        (ms, finished) -> {
-          timeline.centerOn(ms);
-          if (player != null) {
-            player.setSeekParameters(finished ? SeekParameters.EXACT : SeekParameters.CLOSEST_SYNC);
-            player.seekTo(ms);
-          }
-        });
-
     // Sliding tool panel
     panel = Ui.column(this);
     panel.setBackground(Ui.outlined(Ui.SURFACE, Ui.STROKE, dp(24), dp(1)));
@@ -1441,7 +1436,7 @@ public final class EditorActivity extends Activity {
   }
 
   private final Runnable refresh = () -> {
-    if (player != null && !player.isPlaying()) {
+    if (player != null && !player.isPlaying() && !timeline.isScrubbing()) {
       player.setSeekParameters(SeekParameters.EXACT);
       player.seekTo(player.getCurrentPosition());
     }
@@ -2507,7 +2502,7 @@ public final class EditorActivity extends Activity {
             }
           }
         });
-    preview.seekTo(Math.max(timeline.start(), Math.min(positionMs, timeline.end() - 1)));
+    preview.seekTo(Math.max(0, Math.min(positionMs, info.durationMs - 1)));
     preview.prepare();
     main.removeCallbacks(tick);
     main.post(tick);
@@ -2516,21 +2511,27 @@ public final class EditorActivity extends Activity {
   private final Runnable tick = new Runnable() {
     public void run() {
       if (player == null) return;
-      long pos = player.getCurrentPosition();
-      if (player.isPlaying() && pos >= timeline.end()) {
-        player.setSeekParameters(SeekParameters.EXACT);
-        player.seekTo(timeline.start());
-        pos = timeline.start();
+      if (!timeline.isScrubbing()) {
+        long pos = player.getCurrentPosition();
+        if (player.isPlaying() && pos >= timeline.end()) {
+          player.setSeekParameters(SeekParameters.EXACT);
+          player.seekTo(timeline.start());
+          pos = timeline.start();
+        }
+        clock.update(pos, player.isPlaying(), timeline.start());
+        updateTimelinePosition(pos);
       }
-      timeline.setPlayhead(pos);
-      clock.update(pos, player.isPlaying(), timeline.start());
-      overview.invalidate();
-      long len = timeline.end() - timeline.start();
-      long in = Math.max(0, Math.min(len, pos - timeline.start()));
-      counter.setText(Ui.time(in) + " من " + Ui.time(len));
       main.postDelayed(this, 33);
     }
   };
+
+  private void updateTimelinePosition(long pos) {
+    timeline.setPlayhead(pos);
+    overview.invalidate();
+    long duration = timeline.end() - timeline.start();
+    long elapsed = Math.max(0, Math.min(duration, pos - timeline.start()));
+    counter.setText(Ui.time(elapsed) + " من " + Ui.time(duration));
+  }
 
   private void togglePlay() {
     if (player == null) return;
