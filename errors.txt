@@ -1,0 +1,22 @@
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/main/java/com/mohammed/shorts/LayerTextures.java:98: error: method size in class LayerRenderer cannot be applied to given types;
+      float[] s = renderer.size(x, w, h);
+                          ^
+  required: Layer,int
+--
+> Task :app:compileDebugJavaWithJavac FAILED
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run-1796109372497.json
+[Incubating] Problems report is available at: file:///home/runner/work/ShortsMaker/ShortsMaker/build/reports/problems/problems-report.html
+
+--
+* What went wrong:
+Execution failed for task ':app:compileDebugJavaWithJavac'.
+> Compilation failed; see the compiler output below.
+  warning: unknown enum constant Scope.LIBRARY_GROUP
+--
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/main/java/com/mohammed/shorts/LayerTextures.java:98: error: method size in class LayerRenderer cannot be applied to given types;
+        float[] s = renderer.size(x, w, h);
+                            ^
+    required: Layer,int
+--
+BUILD FAILED in 18s
+29 actionable tasks: 29 executed
