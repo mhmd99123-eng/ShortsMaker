@@ -135,6 +135,7 @@ public final class EditorActivity extends Activity {
             String n = displayName(uri);
             main.post(() -> ready(i, n));
           } catch (Exception e) {
+            ErrorLog.record("Open video", e);
             main.post(
                 () -> {
                   Ui.toast(this, e.getMessage() == null ? "ما قدرت أفتح الفيديو" : e.getMessage());
@@ -179,11 +180,20 @@ public final class EditorActivity extends Activity {
     LinearLayout bar = Ui.row(this);
     bar.setPadding(dp(14), dp(30), dp(14), dp(4));
     bar.addView(Ui.iconButton(this, "back", "رجوع", this::onBackPressed), new LinearLayout.LayoutParams(dp(42), dp(42)));
-    TextView t = Ui.title(this, "تعديل الشورت", 17);
+    TextView t = Ui.title(this, "تعديل", 17);
     LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -2, 1);
     tl.setMarginStart(dp(12));
     bar.addView(t, tl);
-    bar.addView(Ui.iconButton(this, "full", "ملء الشاشة", this::toggleFullscreen), new LinearLayout.LayoutParams(dp(42), dp(42)));
+    undoBtn = Ui.iconButton(this, "undo", "تراجع", this::undo);
+    redoBtn = Ui.iconButton(this, "redo", "إعادة", this::redo);
+    bar.addView(undoBtn, new LinearLayout.LayoutParams(dp(42), dp(42)));
+    LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(dp(42), dp(42));
+    rl.setMarginStart(dp(6));
+    bar.addView(redoBtn, rl);
+    LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(dp(42), dp(42));
+    fl.setMarginStart(dp(6));
+    bar.addView(Ui.iconButton(this, "full", "ملء الشاشة", this::toggleFullscreen), fl);
+    updateUndoButtons();
     exportButtonTop = Ui.primary(this, "تصدير", "export", this::openExportSheet);
     exportButtonTop.setTextSize(14);
     exportButtonTop.setMinHeight(dp(42));
@@ -755,12 +765,7 @@ public final class EditorActivity extends Activity {
           public boolean onDoubleTap(MotionEvent e) {
             if (layer != null && layer.type == Layer.TEXT) {
               select(layer);
-              if (layerText != null) {
-                layerText.requestFocus();
-                layerText.setSelection(layerText.getText().length());
-                ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
-                    .showSoftInput(layerText, 0);
-              }
+              openTextEditor(layer);
             } else toggleFullscreen();
             return true;
           }
@@ -980,7 +985,10 @@ public final class EditorActivity extends Activity {
       if (moved && layer != null) {
         pushLayers(true);
         if (openTool == 2 && editingLayer) renderLayersPanel();
-      } else if (moved && mark) style.save(EditorActivity.this);
+      } else if (moved && mark) {
+        style.save(EditorActivity.this);
+        markDirty();
+      }
     }
   }
 
@@ -1232,6 +1240,7 @@ public final class EditorActivity extends Activity {
                   repick();
                 });
           } catch (Exception e) {
+            ErrorLog.record("Smart search", e);
             main.post(
                 () -> {
                   analysing = false;
@@ -1427,7 +1436,10 @@ public final class EditorActivity extends Activity {
 
   private void afterLook(boolean save) {
     refreshPreview();
-    if (save) style.save(this);
+    if (save) {
+      style.save(this);
+      markDirty();
+    }
   }
 
   private final Runnable refresh = () -> {
@@ -1544,6 +1556,7 @@ public final class EditorActivity extends Activity {
     if (selectionView != null) selectionView.invalidate();
     refreshPreview();
     if (save) {
+      markDirty();
       main.removeCallbacks(saveLayers);
       main.postDelayed(saveLayers, 400);
     }
@@ -1604,7 +1617,11 @@ public final class EditorActivity extends Activity {
     }
     LinearLayout tiles = Ui.row(this);
     tiles.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-    addTile(tiles, "نص", "text", () -> addLayer(Layer.text("اكتب هنا")));
+    addTile(tiles, "نص", "text", () -> {
+      Layer t = Layer.text("");
+      addLayer(t);
+      openTextEditor(t);
+    });
     addTile(tiles, "ملصق", "smile", () -> { stickerMode = true; renderLayersPanel(); });
     addTile(tiles, "صورة", "image", () -> pick(PICK_IMAGE, "image/*"));
     addTile(tiles, "فيديو", "video", () -> pick(PICK_VIDEO, "video/*"));
@@ -1860,21 +1877,16 @@ public final class EditorActivity extends Activity {
   }
 
   private void buildTextEditor(LinearLayout c, Layer l) {
-    layerText = new EditText(this);
-    layerText.setText(l.text);
-    layerText.setMaxLines(4);
-    layerText.setTextColor(Ui.TEXT);
-    layerText.setHintTextColor(Ui.MUTED);
-    layerText.setHint("اكتب النص");
-    layerText.setTextSize(16);
-    layerText.setPadding(dp(14), dp(10), dp(14), dp(10));
-    layerText.setBackground(Ui.outlined(Ui.CARD, Ui.STROKE, dp(14), dp(1)));
-    layerText.addTextChangedListener(new android.text.TextWatcher() {
-      public void beforeTextChanged(CharSequence a, int b, int c2, int d) {}
-      public void onTextChanged(CharSequence a, int b, int c2, int d) {}
-      public void afterTextChanged(android.text.Editable e) { l.text = e.toString(); pushLayers(true); }
-    });
-    c.addView(layerText, Ui.lp(-1, -2, dp(10)));
+    TextView edit = Ui.text(this, l.text.trim().isEmpty() ? "اكتب النص…" : l.text, 17, Ui.TEXT);
+    edit.setTypeface(Fonts.get(l.font));
+    edit.setMaxLines(3);
+    edit.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    edit.setPadding(dp(14), dp(12), dp(14), dp(12));
+    edit.setBackground(Ui.outlined(Ui.CARD, Ui.ACCENT, dp(14), dp(1)));
+    Ui.icon(edit, "text", Ui.ACCENT2, 18);
+    edit.setOnClickListener(v -> openTextEditor(l));
+    Ui.pressable(edit);
+    c.addView(edit, Ui.lp(-1, -2, dp(10)));
 
     c.addView(label("الخط"));
     HorizontalScrollView hs = new HorizontalScrollView(this);
@@ -1997,9 +2009,15 @@ public final class EditorActivity extends Activity {
               pushLayers(true);
             }
             renderLayersPanel();
+            if (textOverlay != null) {
+              overlayLayer.font = key;
+              applyOverlayStyle();
+              showOverlayStrip();
+            }
             Ui.toast(this, "انضاف الخط ✓");
           });
         } catch (Exception e) {
+            ErrorLog.record("Font import", e);
           main.post(() -> Ui.toast(this, e.getMessage()));
         }
       });
@@ -2025,6 +2043,7 @@ public final class EditorActivity extends Activity {
           b.recycle();
           main.post(() -> addLayer(l));
         } catch (Exception e) {
+            ErrorLog.record("Image layer", e);
           main.post(() -> Ui.toast(this, "ما قدرت أفتح الصورة"));
         }
       });
@@ -2114,6 +2133,7 @@ public final class EditorActivity extends Activity {
           addLayer(l);
         });
       } catch (Exception e) {
+            ErrorLog.record("Video layer", e);
         main.post(() -> {
           if (videoProgress != null) videoProgress.setVisibility(View.GONE);
           Ui.toast(this, "ما قدرت أجهّز الفيديو");
@@ -2132,6 +2152,309 @@ public final class EditorActivity extends Activity {
     if (s != b) s.recycle();
   }
 
+
+  // ---------------------------------------------------------------- undo / redo + autosave
+
+  private final List<String> history = new ArrayList<>();
+  private int historyIndex = -1;
+  private boolean restoring;
+  private ImageView undoBtn, redoBtn;
+
+  private String snapshot() {
+    try {
+      org.json.JSONArray a = new org.json.JSONArray();
+      for (Layer l : layers) a.put(l.toJson());
+      return new org.json.JSONObject()
+          .put("layers", a)
+          .put("look", style.lookJson())
+          .put("s", timeline.start())
+          .put("e", timeline.end())
+          .put("queue", Project.encode(queue))
+          .toString();
+    } catch (Exception e) {
+      return "";
+    }
+  }
+
+  private final Runnable commitHistory = () -> {
+    if (info == null || restoring) return;
+    String snap = snapshot();
+    if (snap.isEmpty()) return;
+    if (historyIndex < 0 || !history.get(historyIndex).equals(snap)) {
+      while (history.size() > historyIndex + 1) history.remove(history.size() - 1);
+      history.add(snap);
+      if (history.size() > 60) history.remove(0);
+      historyIndex = history.size() - 1;
+    }
+    updateUndoButtons();
+    saveProject();
+  };
+
+  /** Something changed: remember it for undo (grouped) and autosave the project. */
+  private void markDirty() {
+    if (restoring || info == null) return;
+    main.removeCallbacks(commitHistory);
+    main.postDelayed(commitHistory, 450);
+  }
+
+  private void flushHistory() {
+    if (main.hasCallbacks(commitHistory)) {
+      main.removeCallbacks(commitHistory);
+      commitHistory.run();
+    }
+  }
+
+  private void undo() {
+    flushHistory();
+    if (historyIndex <= 0) return;
+    historyIndex--;
+    restore(history.get(historyIndex));
+    Ui.toast(this, "تراجع ↶");
+  }
+
+  private void redo() {
+    flushHistory();
+    if (historyIndex >= history.size() - 1) return;
+    historyIndex++;
+    restore(history.get(historyIndex));
+    Ui.toast(this, "إعادة ↷");
+  }
+
+  private void restore(String snap) {
+    try {
+      restoring = true;
+      org.json.JSONObject o = new org.json.JSONObject(snap);
+      String keep = selected == null ? null : selected.id;
+      layers.clear();
+      org.json.JSONArray a = o.getJSONArray("layers");
+      for (int i = 0; i < a.length(); i++) layers.add(Layer.fromJson(a.getJSONObject(i)));
+      selected = null;
+      for (Layer l : layers) if (l.id.equals(keep)) selected = l;
+      if (selected == null) editingLayer = false;
+      style.applyLook(o.getJSONObject("look"));
+      style.save(this);
+      long s = o.getLong("s"), e = o.getLong("e");
+      timeline.setSelection(s, e);
+      onSelection(timeline.start(), timeline.end(), true);
+      queue.clear();
+      queue.addAll(Project.decode(o.optString("queue", "")));
+      renderQueue();
+      sliders.clear();
+      bgChips.clear();
+      markChips.clear();
+      tools[3] = buildLook();
+      tools[4] = buildMarkCard();
+      if (openTool == 3 || openTool == 4) {
+        panelBody.removeAllViews();
+        panelBody.addView(tools[openTool]);
+      }
+      if (openTool == 2) renderLayersPanel();
+      pushLayers(false);
+      main.removeCallbacks(saveLayers);
+      main.postDelayed(saveLayers, 200);
+    } catch (Exception e) {
+      ErrorLog.record("Undo restore", e);
+    } finally {
+      restoring = false;
+      updateUndoButtons();
+      saveProject();
+    }
+  }
+
+  private void updateUndoButtons() {
+    if (undoBtn == null) return;
+    boolean u = historyIndex > 0, r = historyIndex >= 0 && historyIndex < history.size() - 1;
+    undoBtn.setAlpha(u ? 1f : .3f);
+    undoBtn.setEnabled(u);
+    redoBtn.setAlpha(r ? 1f : .3f);
+    redoBtn.setEnabled(r);
+  }
+
+  private void saveProject() {
+    if (info == null || uri == null) return;
+    long pos = player == null ? timeline.start() : player.getCurrentPosition();
+    Project.save(this, uri, name, info.durationMs, timeline.start(), timeline.end(), pos, queue);
+  }
+
+  /** Puts back the saved selection and export list for this video, if any. */
+  private long restoreProject(Clip.Info i) {
+    Project p = Project.forVideo(this, uri, i.durationMs);
+    if (p == null) return -1;
+    timeline.setSelection(p.startMs, Math.min(i.durationMs, p.endMs));
+    timeline.focusSelection();
+    onSelection(timeline.start(), timeline.end(), true);
+    queue.clear();
+    for (Clip c : p.queue) if (c.endMs <= i.durationMs + 500) queue.add(c);
+    renderQueue();
+    Ui.toast(this, "رجّعتك لآخر تعديل ✓");
+    return Math.max(timeline.start(), Math.min(timeline.end(), p.positionMs));
+  }
+
+  // ---------------------------------------------------------------- full-screen text editor
+
+  private FrameLayout textOverlay;
+  private EditText overlayEdit;
+  private Layer overlayLayer;
+  private String overlayOriginal;
+  private HorizontalScrollView overlayStrip;
+  private int overlayMode;
+  private final List<TextView> overlayModes = new ArrayList<>();
+
+  /** Story-style editor: big live text above the keyboard, fonts and colours underneath. */
+  private void openTextEditor(Layer l) {
+    if (textOverlay != null || l == null) return;
+    overlayLayer = l;
+    overlayOriginal = l.text;
+    if (player != null) player.pause();
+    getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    textOverlay = new FrameLayout(this);
+    textOverlay.setBackgroundColor(0xeb000000);
+    textOverlay.setClickable(true);
+    LinearLayout col = Ui.column(this);
+    col.setPadding(dp(14), dp(30), dp(14), dp(8));
+    textOverlay.addView(col, new FrameLayout.LayoutParams(-1, -1));
+
+    LinearLayout top = Ui.row(this);
+    top.addView(Ui.ghost(this, "إلغاء", null, () -> closeTextEditor(false)));
+    top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+    TextView done = Ui.primary(this, "تم", "check", () -> closeTextEditor(true));
+    done.setTextSize(15);
+    top.addView(done, new LinearLayout.LayoutParams(-2, dp(44)));
+    col.addView(top);
+
+    FrameLayout middle = new FrameLayout(this);
+    overlayEdit = new EditText(this);
+    overlayEdit.setText(l.text);
+    overlayEdit.setHint("اكتب هنا");
+    overlayEdit.setHintTextColor(0x88ffffff);
+    overlayEdit.setTextSize(32);
+    overlayEdit.setPadding(dp(16), dp(10), dp(16), dp(10));
+    overlayEdit.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+    overlayEdit.setMaxWidth(getResources().getDisplayMetrics().widthPixels - dp(40));
+    overlayEdit.addTextChangedListener(new android.text.TextWatcher() {
+      public void beforeTextChanged(CharSequence a, int b, int c2, int d) {}
+      public void onTextChanged(CharSequence a, int b, int c2, int d) {}
+      public void afterTextChanged(android.text.Editable e) { l.text = e.toString(); pushLayers(false); }
+    });
+    middle.addView(overlayEdit, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+    middle.setOnClickListener(v -> showKeyboard(overlayEdit));
+    col.addView(middle, new LinearLayout.LayoutParams(-1, 0, 1));
+
+    overlayStrip = new HorizontalScrollView(this);
+    overlayStrip.setHorizontalScrollBarEnabled(false);
+    col.addView(overlayStrip, new LinearLayout.LayoutParams(-1, dp(64)));
+    LinearLayout modes = Ui.row(this);
+    String[] names = {"الخط", "اللون", "المحاذاة", "الخلفية", "الحدود"};
+    overlayModes.clear();
+    for (int i = 0; i < names.length; i++) {
+      int k = i;
+      TextView m = Ui.chip(this, names[i], null);
+      m.setOnClickListener(v -> overlayAction(k));
+      overlayModes.add(m);
+      modes.addView(m, new LinearLayout.LayoutParams(0, -2, 1));
+      if (i < names.length - 1) modes.addView(Ui.space(this, dp(6)));
+    }
+    col.addView(modes, Ui.lp(-1, -2, dp(8)));
+
+    root.addView(textOverlay, new FrameLayout.LayoutParams(-1, -1));
+    textOverlay.setAlpha(0f);
+    textOverlay.animate().alpha(1f).setDuration(180).start();
+    applyOverlayStyle();
+    overlayMode = 0;
+    showOverlayStrip();
+    overlayEdit.setSelection(overlayEdit.getText().length());
+    showKeyboard(overlayEdit);
+  }
+
+  private void showKeyboard(EditText e) {
+    e.requestFocus();
+    e.post(() -> ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(e, 0));
+  }
+
+  private void overlayAction(int k) {
+    Layer l = overlayLayer;
+    if (k == 2) {
+      l.align = (l.align + 1) % 3;
+      Ui.toast(this, l.align == 0 ? "وسط" : l.align == 1 ? "يمين" : "يسار");
+    } else if (k == 3) {
+      l.bg = (l.bg + 1) % 3;
+      if (l.bg != 0 && l.bgColor == l.color) l.bgColor = l.color == 0xff000000 ? 0xffffffff : 0xff000000;
+      Ui.toast(this, l.bg == 0 ? "بدون خلفية" : l.bg == 1 ? "صندوق" : "خلفية شفافة");
+    } else if (k == 4) {
+      l.stroke = l.stroke > 0 ? 0f : .08f;
+      Ui.toast(this, l.stroke > 0 ? "مع حدود" : "بدون حدود");
+    } else {
+      overlayMode = k;
+      showOverlayStrip();
+    }
+    applyOverlayStyle();
+    pushLayers(false);
+  }
+
+  private void applyOverlayStyle() {
+    Layer l = overlayLayer;
+    overlayEdit.setTypeface(Fonts.get(l.font));
+    overlayEdit.setTextColor(l.color);
+    overlayEdit.setGravity((l.align == 0 ? Gravity.CENTER_HORIZONTAL : l.align == 1 ? Gravity.RIGHT : Gravity.LEFT) | Gravity.CENTER_VERTICAL);
+    if (l.bg != 0) {
+      int a = l.bg == 2 ? 0x8c : 0xff;
+      overlayEdit.setBackground(Ui.shape((l.bgColor & 0x00ffffff) | (a << 24), dp(14)));
+    } else overlayEdit.setBackground(null);
+    if (l.shadow || l.stroke > 0) overlayEdit.setShadowLayer(l.stroke > 0 ? 6 : 10, 0, 2, l.stroke > 0 ? l.strokeColor : 0x99000000);
+    else overlayEdit.setShadowLayer(0, 0, 0, 0);
+    for (int i = 0; i < overlayModes.size(); i++) Ui.select(overlayModes.get(i), i == overlayMode);
+  }
+
+  private void showOverlayStrip() {
+    overlayStrip.removeAllViews();
+    LinearLayout row = Ui.row(this);
+    row.setPadding(0, dp(8), 0, dp(8));
+    Layer l = overlayLayer;
+    if (overlayMode == 0) {
+      TextView add = Ui.chip(this, "+ خط", () -> pick(PICK_FONT, "*/*"));
+      add.setTextColor(Ui.ACCENT2);
+      LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(-2, -2);
+      al.setMarginEnd(dp(8));
+      row.addView(add, al);
+      for (Fonts.Entry f : Fonts.all(this)) {
+        TextView chip = Ui.chip(this, "أبجد Aa", null);
+        chip.setTypeface(Fonts.get(f.key));
+        chip.setTextSize(16);
+        Ui.select(chip, f.key.equals(l.font));
+        chip.setOnClickListener(v -> { l.font = f.key; applyOverlayStyle(); showOverlayStrip(); pushLayers(false); });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+        lp.setMarginEnd(dp(8));
+        row.addView(chip, lp);
+      }
+    } else {
+      for (int col : COLORS) {
+        View d = new View(this);
+        d.setBackground(Ui.outlined(col, col == l.color ? Ui.ACCENT2 : 0x66ffffff, dp(18), dp(col == l.color ? 3 : 1)));
+        d.setOnClickListener(v -> { l.color = col; applyOverlayStyle(); showOverlayStrip(); pushLayers(false); });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(36), dp(36));
+        lp.setMarginEnd(dp(10));
+        row.addView(d, lp);
+      }
+    }
+    overlayStrip.addView(row);
+  }
+
+  private void closeTextEditor(boolean keep) {
+    if (textOverlay == null) return;
+    Layer l = overlayLayer;
+    ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(overlayEdit.getWindowToken(), 0);
+    if (!keep) l.text = overlayOriginal;
+    View gone = textOverlay;
+    textOverlay = null;
+    gone.animate().alpha(0f).setDuration(160).withEndAction(() -> root.removeView(gone)).start();
+    getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+    if (l.text.trim().isEmpty()) {
+      removeLayer(l);
+      return;
+    }
+    pushLayers(true);
+    if (openTool == 2) renderLayersPanel();
+  }
 
   // ---------------------------------------------------------------- clips tool
 
@@ -2160,6 +2483,7 @@ public final class EditorActivity extends Activity {
   }
 
   private void renderQueue() {
+    markDirty();
     if (queueTitle == null) return;
     queueTitle.setText("كل مقطع يطلع شورت مستقل، وتصدّرها كلها مرة وحدة.");
     TextView label = (TextView) toolButtons.get(5).getChildAt(1);
@@ -2418,9 +2742,17 @@ public final class EditorActivity extends Activity {
     timeline.focusSelection();
     onSelection(0, len, true);
     syncEdgeCards();
+    long resumeAt = restoreProject(i);
     setupPlayer();
+    if (resumeAt >= 0) player.seekTo(resumeAt);
     loadThumbs();
     loadAudio();
+    main.postDelayed(() -> {
+      main.removeCallbacks(commitHistory);
+      history.clear();
+      historyIndex = -1;
+      commitHistory.run();
+    }, 700);
     if (ExportService.status.running) showSheet(true);
   }
 
@@ -2440,6 +2772,7 @@ public final class EditorActivity extends Activity {
 
           @Override
           public void onPlayerError(PlaybackException error) {
+            ErrorLog.record("Preview player (effects=" + effectsOn + ")", error);
             if (effectsOn) {
               effectsOn = false;
               long pos = player.getCurrentPosition();
@@ -2512,7 +2845,10 @@ public final class EditorActivity extends Activity {
       endBox.setText(Ui.timeFine(e));
     }
     if (bubble != null && bubble.getVisibility() == View.VISIBLE) showBubble();
-    if (finished) syncLengthChips();
+    if (finished) {
+      syncLengthChips();
+      markDirty();
+    }
     overview.invalidate();
   }
 
@@ -2639,7 +2975,8 @@ public final class EditorActivity extends Activity {
   @Override
   @SuppressWarnings("deprecation")
   public void onBackPressed() {
-    if (fullscreen) toggleFullscreen();
+    if (textOverlay != null) closeTextEditor(true);
+    else if (fullscreen) toggleFullscreen();
     else if (sheet != null && sheet.getVisibility() == View.VISIBLE && !ExportService.status.running) hideSheet();
     else if (openTool >= 0) closePanel();
     else super.onBackPressed();
@@ -2649,6 +2986,8 @@ public final class EditorActivity extends Activity {
   protected void onPause() {
     super.onPause();
     if (player != null) player.pause();
+    flushHistory();
+    saveProject();
   }
 
   @Override

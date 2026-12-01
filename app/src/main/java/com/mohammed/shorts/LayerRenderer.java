@@ -174,12 +174,35 @@ final class LayerRenderer {
     return b;
   }
 
+  private LinearGradient waveGrad;
+  private float waveGradW;
+  private java.util.concurrent.ExecutorService prefetch;
+  private final Map<String, Object[]> pending = new HashMap<>(); // id -> {index, Future<Bitmap>}
+
+  private static Bitmap decodeFrame(Layer l, int i) {
+    return BitmapFactory.decodeFile(new File(l.path, String.format(java.util.Locale.US, "f%05d.jpg", i)).getAbsolutePath());
+  }
+
+  /** Current frame of a looping video layer; the next frame is decoded ahead on a worker. */
+  @SuppressWarnings("unchecked")
   private Bitmap videoFrame(Layer l, long clipMs) {
     if (l.frames <= 0) return null;
     int i = (int) ((Math.max(0, clipMs) * l.fps / 1000f) % l.frames);
     Object[] cur = videoFrames.get(l.id);
     if (cur != null && (int) cur[0] == i) return (Bitmap) cur[1];
-    Bitmap b = BitmapFactory.decodeFile(new File(l.path, String.format(java.util.Locale.US, "f%05d.jpg", i)).getAbsolutePath());
+    Bitmap b = null;
+    Object[] pf = pending.remove(l.id);
+    if (pf != null && (int) pf[0] == i) {
+      try {
+        b = ((java.util.concurrent.Future<Bitmap>) pf[1]).get();
+      } catch (Exception ignored) {
+      }
+    }
+    if (b == null) b = decodeFrame(l, i);
+    if (prefetch == null) prefetch = java.util.concurrent.Executors.newSingleThreadExecutor();
+    int next = (i + 1) % l.frames;
+    Layer target = l;
+    pending.put(l.id, new Object[] {next, prefetch.submit(() -> decodeFrame(target, next))});
     if (b == null) return cur == null ? null : (Bitmap) cur[1];
     if (cur != null && cur[1] != null) ((Bitmap) cur[1]).recycle();
     videoFrames.put(l.id, new Object[] {i, b});
@@ -206,7 +229,11 @@ final class LayerRenderer {
     int alpha = Math.round(255 * l.opacity);
     p.setStyle(Paint.Style.FILL);
     if (l.gradient) {
-      p.setShader(new LinearGradient(-w / 2, 0, w / 2, 0, new int[] {Ui.ACCENT, 0xffff6ab0, Ui.ACCENT2}, null, Shader.TileMode.CLAMP));
+      if (waveGrad == null || waveGradW != w) {
+        waveGrad = new LinearGradient(-w / 2, 0, w / 2, 0, new int[] {Ui.ACCENT, 0xffff6ab0, Ui.ACCENT2}, null, Shader.TileMode.CLAMP);
+        waveGradW = w;
+      }
+      p.setShader(waveGrad);
       p.setColor(0xffffffff);
     } else {
       p.setShader(null);
@@ -310,6 +337,9 @@ final class LayerRenderer {
   }
 
   void release() {
+    if (prefetch != null) prefetch.shutdownNow();
+    prefetch = null;
+    pending.clear();
     for (Bitmap b : images.values()) b.recycle();
     images.clear();
     for (Object[] o : videoFrames.values()) if (o[1] != null) ((Bitmap) o[1]).recycle();

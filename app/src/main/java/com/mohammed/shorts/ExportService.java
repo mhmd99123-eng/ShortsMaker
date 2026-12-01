@@ -183,6 +183,7 @@ public final class ExportService extends Service {
                     @Override
                     public void onError(
                         Composition composition, ExportResult result, ExportException e) {
+                      ErrorLog.record("Export clip " + (status.index + 1), e);
                       finish(null, "تعذّر التصدير على هذا الجهاز (" + e.getErrorCodeName() + ")");
                     }
                   })
@@ -212,6 +213,7 @@ public final class ExportService extends Service {
       transformer.start(composition, temp.getAbsolutePath());
       main.post(poll);
     } catch (Exception e) {
+      ErrorLog.record("Export start", e);
       finish(null, "تعذّر بدء التصدير: " + e.getMessage());
     }
   }
@@ -279,6 +281,7 @@ public final class ExportService extends Service {
             next();
           });
     } catch (Exception e) {
+      ErrorLog.record("Export save", e);
       if (output != null)
         try {
           getContentResolver().delete(output, null, null);

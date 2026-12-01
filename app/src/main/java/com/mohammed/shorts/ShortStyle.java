@@ -133,6 +133,38 @@ final class ShortStyle {
         .apply();
   }
 
+  /** Look + channel name as JSON, for undo/redo. */
+  org.json.JSONObject lookJson() {
+    try {
+      return new org.json.JSONObject()
+          .put("blur", blur).put("dim", dim).put("saturation", saturation).put("zoom", zoom)
+          .put("offsetY", offsetY).put("offsetX", offsetX).put("radius", radius).put("shadow", shadow)
+          .put("bgMode", bgMode).put("bgColor", bgColor).put("markOn", markOn).put("markText", markText)
+          .put("markSize", markSize).put("markX", markX).put("markY", markY).put("markOpacity", markOpacity);
+    } catch (org.json.JSONException e) {
+      return new org.json.JSONObject();
+    }
+  }
+
+  void applyLook(org.json.JSONObject o) {
+    blur = (float) o.optDouble("blur", blur);
+    dim = (float) o.optDouble("dim", dim);
+    saturation = (float) o.optDouble("saturation", saturation);
+    zoom = (float) o.optDouble("zoom", zoom);
+    offsetY = (float) o.optDouble("offsetY", offsetY);
+    offsetX = (float) o.optDouble("offsetX", offsetX);
+    radius = (float) o.optDouble("radius", radius);
+    shadow = (float) o.optDouble("shadow", shadow);
+    bgMode = o.optInt("bgMode", bgMode);
+    bgColor = o.optInt("bgColor", bgColor);
+    markOn = o.optBoolean("markOn", markOn);
+    markText = o.optString("markText", markText);
+    markSize = (float) o.optDouble("markSize", markSize);
+    markX = (float) o.optDouble("markX", markX);
+    markY = (float) o.optDouble("markY", markY);
+    markOpacity = (float) o.optDouble("markOpacity", markOpacity);
+  }
+
   /** The channel name rendered as an image; its pixel size is the name's size on the frame. */
   static android.graphics.Bitmap markBitmap(String text, float heightPx) {
     android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);

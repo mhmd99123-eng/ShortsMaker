@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
@@ -23,7 +24,8 @@ public final class MainActivity extends Activity {
   private static final int PICK = 11;
   private final ExecutorService io = Executors.newSingleThreadExecutor();
   private final Handler main = new Handler(Looper.getMainLooper());
-  private LinearLayout recent;
+  private LinearLayout recent, resume, crashBanner;
+  private ImageView logButton;
   private TextView recentTitle;
 
   @Override
@@ -38,8 +40,18 @@ public final class MainActivity extends Activity {
     scroll.addView(root);
     setContentView(scroll);
 
+    LinearLayout top = Ui.row(this);
     TextView hello = Ui.text(this, "أهلًا محمد 👋", 15, Ui.MUTED);
-    root.addView(hello);
+    top.addView(hello, new LinearLayout.LayoutParams(0, -2, 1));
+    logButton = Ui.iconButton(this, "log", "سجل الأخطاء", () -> startActivity(new Intent(this, LogActivity.class)));
+    top.addView(logButton, new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)));
+    root.addView(top);
+    crashBanner = Ui.card(this);
+    crashBanner.setBackground(Ui.outlined(0xff2a1218, Ui.DANGER, Ui.dp(this, 18), Ui.dp(this, 1)));
+    crashBanner.addView(Ui.text(this, "⚠️ التطبيق قفل المرة الماضية. افتح السجل وانسخه وأرسله عشان أصلّح المشكلة.", 13, Ui.TEXT));
+    crashBanner.setOnClickListener(v -> { crashBanner.setVisibility(View.GONE); startActivity(new Intent(this, LogActivity.class)); });
+    crashBanner.setVisibility(ErrorLog.takeCrashFlag(this) ? View.VISIBLE : View.GONE);
+    root.addView(crashBanner, Ui.lp(-1, -2, Ui.dp(this, 10)));
     TextView title = Ui.title(this, "صانع الشورت", 34);
     root.addView(title, Ui.lp(-2, -2, Ui.dp(this, 2)));
     title.post(
@@ -55,6 +67,9 @@ public final class MainActivity extends Activity {
 
     View hero = hero();
     root.addView(hero, Ui.lp(-1, Ui.dp(this, 230), Ui.dp(this, 22)));
+
+    resume = Ui.column(this);
+    root.addView(resume, Ui.lp(-1, -2, Ui.dp(this, 16)));
 
     TextView pick = Ui.primary(this, "اختر فيديو", "video", this::pick);
     root.addView(pick, Ui.lp(-1, Ui.dp(this, 58), Ui.dp(this, 18)));
@@ -83,6 +98,69 @@ public final class MainActivity extends Activity {
   protected void onResume() {
     super.onResume();
     loadRecent();
+    loadResume();
+    logButton.setAlpha(ErrorLog.isEmpty(this) ? .45f : 1f);
+  }
+
+  /** "Continue last project" card, shown only when that video can still be opened. */
+  private void loadResume() {
+    Project p = Project.last(this);
+    if (p == null) {
+      resume.removeAllViews();
+      return;
+    }
+    io.execute(() -> {
+      Bitmap thumb = null;
+      boolean readable = false;
+      MediaMetadataRetriever r = new MediaMetadataRetriever();
+      try {
+        r.setDataSource(this, Uri.parse(p.uri));
+        readable = true;
+        thumb = r.getScaledFrameAtTime(p.startMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 320, 180);
+      } catch (Exception ignored) {
+      } finally {
+        try { r.release(); } catch (Exception ignored) {}
+      }
+      boolean ok = readable;
+      Bitmap t = thumb;
+      main.post(() -> showResume(p, ok, t));
+    });
+  }
+
+  private void showResume(Project p, boolean readable, Bitmap thumb) {
+    if (isDestroyed()) return;
+    resume.removeAllViews();
+    if (!readable) return;
+    LinearLayout card = Ui.card(this);
+    card.setOrientation(LinearLayout.HORIZONTAL);
+    card.setGravity(Gravity.CENTER_VERTICAL);
+    card.setBackground(Ui.outlined(Ui.CARD, Ui.ACCENT, Ui.dp(this, 20), Ui.dp(this, 1)));
+    ImageView img = new ImageView(this);
+    img.setScaleType(ImageView.ScaleType.CENTER_CROP);
+    img.setBackground(Ui.shape(Ui.BG, Ui.dp(this, 12)));
+    img.setClipToOutline(true);
+    if (thumb != null) img.setImageBitmap(thumb);
+    card.addView(img, new LinearLayout.LayoutParams(Ui.dp(this, 96), Ui.dp(this, 54)));
+    LinearLayout texts = Ui.column(this);
+    texts.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 6), 0);
+    TextView h = Ui.text(this, "كمّل آخر مشروع", 15, Ui.TEXT);
+    Ui.bold(h);
+    texts.addView(h);
+    String more = p.queue.isEmpty() ? "" : " · " + p.queue.size() + " مقاطع";
+    TextView sub = Ui.text(this, p.name.replaceAll("\\.[^.]+$", "") + more, 12, Ui.MUTED);
+    sub.setSingleLine(true);
+    sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    texts.addView(sub);
+    card.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+    ImageView close = Ui.iconButton(this, "close", "إخفاء", () -> { Project.clear(this); resume.removeAllViews(); });
+    card.addView(close, new LinearLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34)));
+    card.setOnClickListener(v -> {
+      startActivity(new Intent(this, EditorActivity.class).setData(Uri.parse(p.uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+      overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+    });
+    Ui.pressable(card);
+    resume.addView(card);
+    Ui.enter(card, 0);
   }
 
   @Override

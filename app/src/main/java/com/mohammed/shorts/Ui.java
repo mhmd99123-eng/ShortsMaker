@@ -511,6 +511,22 @@ final class Ui {
           c.drawCircle(9.2f, 9.8f, 1.1f, paint);
           c.drawCircle(14.8f, 9.8f, 1.1f, paint);
           break;
+        case "log":
+          c.drawRoundRect(5, 3, 19, 21, 2.5f, 2.5f, paint);
+          c.drawLine(8.5f, 8, 15.5f, 8, paint);
+          c.drawLine(8.5f, 12, 15.5f, 12, paint);
+          c.drawLine(8.5f, 16, 13, 16, paint);
+          break;
+        case "undo":
+          c.drawArc(6, 6, 20, 19, 200, 250, false, paint);
+          c.drawLine(5, 7, 6.2f, 11.6f, paint);
+          c.drawLine(6.2f, 11.6f, 10.8f, 10.6f, paint);
+          break;
+        case "redo":
+          c.drawArc(4, 6, 18, 19, 90, 250, false, paint);
+          c.drawLine(19, 7, 17.8f, 11.6f, paint);
+          c.drawLine(17.8f, 11.6f, 13.2f, 10.6f, paint);
+          break;
         case "copy":
           c.drawRoundRect(8, 8, 20, 20, 2.5f, 2.5f, paint);
           c.drawLine(4, 15, 4, 6, paint);
