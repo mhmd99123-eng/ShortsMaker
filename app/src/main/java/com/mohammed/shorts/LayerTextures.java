@@ -95,7 +95,7 @@ final class LayerTextures {
     float l = Float.MAX_VALUE, t = Float.MAX_VALUE, r = -Float.MAX_VALUE, b = -Float.MAX_VALUE;
     float pad = Math.max(8, w * .05f);
     for (Layer x : group) {
-      float[] s = renderer.size(x, w, h);
+      float[] s = renderer.size(x, w);
       double a = Math.toRadians(x.rotation);
       float c = (float) Math.abs(Math.cos(a)), sn = (float) Math.abs(Math.sin(a));
       float ex = s[0] / 2 * c + s[1] / 2 * sn + pad, ey = s[0] / 2 * sn + s[1] / 2 * c + pad;
