@@ -26,6 +26,7 @@ import androidx.media3.exoplayer.SeekParameters;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -54,6 +55,7 @@ public final class EditorActivity extends Activity {
   private ShortStyle style;
   private ExoPlayer player;
   private boolean effectsOn = true;
+  private boolean previewReady;
 
   // layout
   private FrameLayout root;
@@ -61,7 +63,7 @@ public final class EditorActivity extends Activity {
   private LinearLayout timelineRows;
   private FrameLayout previewArea, previewBox;
   private TextureView texture;
-  private TextView previewExportMessage;
+  private TextView previewMessage;
   private long previewResumeMs;
   private ImageView playIcon;
   private TextView counter, rangeText, lengthPill;
@@ -144,10 +146,12 @@ public final class EditorActivity extends Activity {
           try {
             Clip.Info i = Clip.Info.read(this, uri);
             String n = displayName(uri);
-            main.post(() -> ready(i, n));
+            List<ClipDraft> drafts = ClipDraft.load(this, uri, i.durationMs);
+            main.post(() -> ready(i, n, drafts));
           } catch (Exception e) {
             main.post(
                 () -> {
+                  if (isFinishing() || isDestroyed()) return;
                   Ui.toast(this, e.getMessage() == null ? "ما قدرت أفتح الفيديو" : e.getMessage());
                   finish();
                 });
@@ -217,15 +221,15 @@ public final class EditorActivity extends Activity {
     previewBox.setClipToOutline(true);
     texture = new TextureView(this);
     previewBox.addView(texture, new FrameLayout.LayoutParams(-1, -1));
-    previewExportMessage = Ui.text(this, "المعاينة متوقفة أثناء التصدير", 13, Ui.MUTED);
-    previewExportMessage.setGravity(Gravity.CENTER);
-    previewExportMessage.setPadding(dp(12), 0, dp(12), 0);
-    previewExportMessage.setVisibility(View.GONE);
-    previewBox.addView(previewExportMessage, new FrameLayout.LayoutParams(-1, -1));
+    previewMessage = Ui.text(this, "جارٍ فتح الفيديو…", 13, Ui.MUTED);
+    previewMessage.setGravity(Gravity.CENTER);
+    previewMessage.setPadding(dp(12), 0, dp(12), 0);
+    previewBox.addView(previewMessage, new FrameLayout.LayoutParams(-1, -1));
     playIcon = new ImageView(this);
     playIcon.setImageDrawable(new Ui.Glyph("play", 0xffffffff));
     playIcon.setPadding(dp(16), dp(16), dp(16), dp(16));
     playIcon.setBackground(Ui.shape(0x66000000, dp(32)));
+    playIcon.setVisibility(View.INVISIBLE);
     previewBox.addView(playIcon, new FrameLayout.LayoutParams(dp(62), dp(62), Gravity.CENTER));
     counter = Ui.text(this, "", 12, 0xffffffff);
     counter.setPadding(dp(10), dp(4), dp(10), dp(4));
@@ -1183,9 +1187,13 @@ public final class EditorActivity extends Activity {
   }
 
   private void analyse() {
-    if (info == null) return;
+    if (info == null || ExportService.status.isBusy()) return;
     if (analysing) {
-      cancelAnalysis = true;
+      if (audioLoadFinished) cancelAnalysis = true;
+      else {
+        if (!hasWaveLayer()) cancelAudioLoad();
+        finishAnalysis("توقف البحث");
+      }
       return;
     }
     if (signal != null) {
@@ -1198,18 +1206,33 @@ public final class EditorActivity extends Activity {
     analyseBar.setVisibility(View.VISIBLE);
     analyseText.setVisibility(View.VISIBLE);
     analyseBar.set(0, false);
-    analyseText.setText("أسمع الفيديو وأشوفه… 0٪");
+    if (audioLoadFinished) {
+      analyseVideo();
+    } else {
+      analyseBar.set(0, true);
+      analyseText.setText("جارٍ قراءة صوت الفيديو…");
+      loadAudio();
+    }
+  }
+
+  private void analyseVideo() {
+    if (ExportService.status.isBusy()) {
+      finishAnalysis("اكتمل تجهيز الصوت. تقدر تكمل البحث بعد التصدير.");
+      return;
+    }
+    analyseBar.set(0, false);
+    analyseText.setText("جارٍ تحليل اللقطات… 0٪");
     long started = SystemClock.elapsedRealtime();
+    AudioData prepared = audio;
     io.execute(
         () -> {
           try {
-            AudioData audio = awaitAudio();
             Highlights.Signal s =
                 Highlights.analyze(
                     this,
                     uri,
                     info.durationMs,
-                    audio,
+                    prepared,
                     new Highlights.Listener() {
                       long lastPost;
 
@@ -1219,7 +1242,7 @@ public final class EditorActivity extends Activity {
                         lastPost = now;
                         main.post(
                             () -> {
-                              if (!analysing) return;
+                              if (!analysing || isDestroyed() || isFinishing()) return;
                               analyseBar.set(f, false);
                               String left = "";
                               long el = now - started;
@@ -1227,7 +1250,7 @@ public final class EditorActivity extends Activity {
                                 long sec = (long) (el * (1 - f) / f / 1000);
                                 left = sec < 60 ? " · باقي " + Math.max(1, sec) + " ث" : " · باقي " + (sec / 60 + 1) + " د";
                               }
-                              analyseText.setText("أسمع الفيديو وأشوفه… " + Math.round(f * 100) + "٪" + left);
+                              analyseText.setText("جارٍ تحليل اللقطات… " + Math.round(f * 100) + "٪" + left);
                             });
                       }
 
@@ -1237,10 +1260,15 @@ public final class EditorActivity extends Activity {
                     });
             main.post(
                 () -> {
+                  if (isDestroyed() || isFinishing()) return;
+                  if (cancelAnalysis) {
+                    finishAnalysis("توقف البحث");
+                    return;
+                  }
                   analysing = false;
                   signal = s;
                   analyseBar.setVisibility(View.GONE);
-                  analyseText.setText(s.hasAudio ? "تم ✓ — هذي أقوى المقاطع" : "تم ✓ — الفيديو بدون صوت، اعتمدت على الصورة");
+                  analyseText.setText(s.hasAudio ? "تم ✓ — هذي أقوى المقاطع" : "تم ✓ — اعتمدت على الصورة");
                   analyseButton.setText("حدّث الاقتراحات");
                   timeline.setHeat(Highlights.normalise(Highlights.interest(s), 5, 98));
                   repick();
@@ -1248,13 +1276,18 @@ public final class EditorActivity extends Activity {
           } catch (Exception e) {
             main.post(
                 () -> {
-                  analysing = false;
-                  analyseBar.setVisibility(View.GONE);
-                  analyseButton.setText("ابحث عن أفضل اللقطات");
-                  analyseText.setText(cancelAnalysis ? "توقف البحث" : "ما قدرت أحلل الفيديو: " + e.getMessage());
+                  if (isDestroyed() || isFinishing()) return;
+                  finishAnalysis(cancelAnalysis ? "توقف البحث" : "ما قدرت أحلل الفيديو: " + e.getMessage());
                 });
           }
         });
+  }
+
+  private void finishAnalysis(String message) {
+    analysing = false;
+    analyseBar.setVisibility(View.GONE);
+    analyseButton.setText("ابحث عن أفضل اللقطات");
+    analyseText.setText(message);
   }
 
   private void repick() {
@@ -1470,7 +1503,7 @@ public final class EditorActivity extends Activity {
   }
 
   private final Runnable refresh = () -> {
-    if (player != null && !player.isPlaying() && !timeline.isScrubbing()) {
+    if (previewReady && player != null && !player.isPlaying() && !timeline.isScrubbing()) {
       player.setSeekParameters(SeekParameters.EXACT);
       player.seekTo(player.getCurrentPosition());
     }
@@ -1559,8 +1592,11 @@ public final class EditorActivity extends Activity {
   private LinearLayout layersPanel;
   private EditText layerText;
   private TextView videoProgress;
-  private volatile AudioData audio;
-  private final java.util.concurrent.CountDownLatch audioReady = new java.util.concurrent.CountDownLatch(1);
+  private AudioData audio;
+  private boolean audioLoadFinished;
+  private Future<?> audioJob;
+  private int audioJobGeneration;
+  private TextView waveAudioStatus;
 
   private void loadLayers() {
     layers.clear();
@@ -1579,31 +1615,64 @@ public final class EditorActivity extends Activity {
     style.layersVersion++;
     if (selectionView != null) selectionView.invalidate();
     refreshPreview();
+    if (previewReady) loadAudioForWaves();
     if (save) {
       main.removeCallbacks(saveLayers);
       main.postDelayed(saveLayers, 400);
     }
   }
 
+  private void loadAudioForWaves() {
+    if (hasWaveLayer()) loadAudio();
+  }
+
+  private boolean hasWaveLayer() {
+    return layers.stream().anyMatch(layer -> layer.type == Layer.WAVE);
+  }
+
   private void loadAudio() {
-    io.execute(() -> {
+    if (audioJob != null || audioLoadFinished) return;
+    int generation = ++audioJobGeneration;
+    long duration = info.durationMs;
+    audioJob = io.submit(() -> {
+      AudioData decoded = null;
       try {
-        audio = AudioData.load(this, uri, info.durationMs, new Highlights.Listener() {
+        decoded = AudioData.load(this, uri, duration, new Highlights.Listener() {
           public void progress(float f) {}
-          public boolean cancelled() { return isDestroyed(); }
+          public boolean cancelled() { return Thread.currentThread().isInterrupted(); }
         });
-        style.audio = audio;
-        main.post(this::refreshPreview);
-      } catch (Exception ignored) {
-      } finally {
-        audioReady.countDown();
+      } catch (Exception | OutOfMemoryError e) {
+        if (!Thread.currentThread().isInterrupted()) {
+          android.util.Log.w("ShortsMaker", "Unable to read source audio", e);
+        }
       }
+      AudioData prepared = decoded;
+      main.post(() -> {
+        if (generation != audioJobGeneration || isDestroyed() || isFinishing()) return;
+        audio = prepared;
+        style.audio = prepared;
+        audioJob = null;
+        audioLoadFinished = true;
+        updateWaveAudioStatus();
+        refreshPreview();
+        if (analysing) analyseVideo();
+      });
     });
   }
 
-  private AudioData awaitAudio() throws InterruptedException {
-    audioReady.await();
-    return audio;
+  private void cancelAudioLoad() {
+    if (audioJob == null) return;
+    audioJobGeneration++;
+    audioJob.cancel(true);
+    audioJob = null;
+  }
+
+  private void updateWaveAudioStatus() {
+    if (waveAudioStatus == null) return;
+    waveAudioStatus.setVisibility(audio != null && audio.hasAudio ? View.GONE : View.VISIBLE);
+    waveAudioStatus.setText(!audioLoadFinished ? "جارٍ قراءة صوت الفيديو…"
+        : audio == null ? "تعذّر قراءة صوت الفيديو."
+        : "الفيديو ما فيه صوت، فالموجة بتكون ساكنة.");
   }
 
   private void select(Layer l) {
@@ -1630,6 +1699,7 @@ public final class EditorActivity extends Activity {
     if (layersPanel == null) return;
     layersPanel.removeAllViews();
     layerText = null;
+    waveAudioStatus = null;
     if (editingLayer && selected != null && layers.contains(selected)) {
       layersPanel.addView(buildLayerEditor(selected));
       return;
@@ -1995,8 +2065,9 @@ public final class EditorActivity extends Activity {
     c.addView(layerSlider("عدد الأعمدة", 8, 64, l.bars, v -> String.valueOf(Math.round(v)), v -> l.bars = Math.round(v)));
     c.addView(layerSlider("الحساسية", .3f, 2.5f, l.sensitivity, v -> Math.round(v * 100) + "٪", v -> l.sensitivity = v));
     buildSizeSliders(c, l);
-    if (audio == null || !audio.hasAudio)
-      c.addView(Ui.text(this, audio == null ? "جارٍ قراءة صوت الفيديو…" : "الفيديو ما فيه صوت، فالموجة بتكون ساكنة.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(6)));
+    waveAudioStatus = Ui.text(this, "", 12, Ui.MUTED);
+    c.addView(waveAudioStatus, Ui.lp(-1, -2, dp(6)));
+    updateWaveAudioStatus();
   }
 
   // ---------------------------------------------------------------- pickers
@@ -2748,8 +2819,8 @@ public final class EditorActivity extends Activity {
 
   // ================================================================ player & selection
 
-  private void ready(Clip.Info i, String n) {
-    if (isDestroyed()) return;
+  private void ready(Clip.Info i, String n, List<ClipDraft> drafts) {
+    if (isFinishing() || isDestroyed()) return;
     info = i;
     name = n;
     timeline.setDuration(i.durationMs);
@@ -2758,7 +2829,7 @@ public final class EditorActivity extends Activity {
     timeline.focusSelection();
     onSelection(0, len, true);
     syncEdgeCards();
-    queue.addAll(ClipDraft.load(this, uri, i.durationMs));
+    queue.addAll(drafts);
     if (!queue.isEmpty()) editDraft(queue.get(0), false);
     if (ExportService.status.isBusy()) {
       previewResumeMs = timeline.start();
@@ -2766,13 +2837,18 @@ public final class EditorActivity extends Activity {
     } else {
       setupPlayer(timeline.start());
     }
-    loadThumbs();
-    loadAudio();
     if (ExportService.status.isBusy()) showSheet(true);
   }
 
   private void suspendPreviewForExport() {
     main.removeCallbacks(tick);
+    previewReady = false;
+    cancelThumbs();
+    cancelAudioLoad();
+    if (analysing) {
+      if (audioLoadFinished) cancelAnalysis = true;
+      else finishAnalysis("توقف البحث أثناء التصدير");
+    }
     ExoPlayer preview = player;
     if (preview != null) {
       previewResumeMs = preview.getCurrentPosition();
@@ -2781,7 +2857,8 @@ public final class EditorActivity extends Activity {
     }
     texture.setVisibility(View.INVISIBLE);
     playIcon.setVisibility(View.INVISIBLE);
-    previewExportMessage.setVisibility(View.VISIBLE);
+    previewMessage.setText("المعاينة متوقفة أثناء التصدير");
+    previewMessage.setVisibility(View.VISIBLE);
   }
 
   private void restorePreviewAfterExport() {
@@ -2793,15 +2870,25 @@ public final class EditorActivity extends Activity {
   private void setupPlayer(long positionMs) {
     ExoPlayer preview = new ExoPlayer.Builder(this).build();
     player = preview;
-    previewExportMessage.setVisibility(View.GONE);
+    previewMessage.setText("جارٍ تجهيز المعاينة…");
+    previewMessage.setVisibility(View.VISIBLE);
     texture.setVisibility(View.VISIBLE);
-    playIcon.setVisibility(View.VISIBLE);
+    playIcon.setVisibility(View.INVISIBLE);
     style.clock = clock;
     if (effectsOn) player.setVideoEffects(Collections.singletonList(new ShortFrameEffect(style)));
     player.setVideoTextureView(texture);
     player.setMediaItem(MediaItem.fromUri(uri));
     player.addListener(
         new Player.Listener() {
+          @Override
+          public void onRenderedFirstFrame() {
+            if (player != preview || isFinishing()) return;
+            if (previewMessage.getVisibility() != View.VISIBLE) return;
+            previewMessage.setVisibility(View.GONE);
+            playIcon.setVisibility(View.VISIBLE);
+            onPreviewPrepared();
+          }
+
           @Override
           public void onIsPlayingChanged(boolean playing) {
             if (player != preview) return;
@@ -2820,6 +2907,8 @@ public final class EditorActivity extends Activity {
               setupPlayer(pos);
               Ui.toast(EditorActivity.this, "المعاينة بدون الغباش على هذا الجهاز — التصدير يطلع طبيعي");
             } else {
+              previewMessage.setText("تعذّر تشغيل المعاينة");
+              onPreviewPrepared();
               Ui.toast(EditorActivity.this, "تعذّر تشغيل الفيديو: " + error.getErrorCodeName());
             }
           }
@@ -2830,7 +2919,17 @@ public final class EditorActivity extends Activity {
     main.post(tick);
   }
 
+  private void onPreviewPrepared() {
+    if (previewReady) return;
+    previewReady = true;
+    loadDetailThumbs();
+    loadThumbs();
+    loadAudioForWaves();
+  }
+
   private final Runnable tick = new Runnable() {
+    long lastPosition = -1, lastStart = -1, lastEnd = -1;
+
     public void run() {
       if (player == null) return;
       if (!timeline.isScrubbing()) {
@@ -2841,7 +2940,12 @@ public final class EditorActivity extends Activity {
           pos = timeline.start();
         }
         clock.update(pos, player.isPlaying(), timeline.start());
-        updateTimelinePosition(pos);
+        if (pos != lastPosition || timeline.start() != lastStart || timeline.end() != lastEnd) {
+          updateTimelinePosition(pos);
+          lastPosition = pos;
+          lastStart = timeline.start();
+          lastEnd = timeline.end();
+        }
       }
       main.postDelayed(this, 33);
     }
@@ -2948,26 +3052,39 @@ public final class EditorActivity extends Activity {
 
   // ---------------------------------------------------------------- thumbnails
 
+  private Future<?> overviewThumbs, detailThumbs;
+  private boolean overviewLoaded;
+
   private void loadThumbs() {
-    thumbsIo.execute(() -> {
+    if (overviewLoaded || overviewThumbs != null) return;
+    long duration = info.durationMs;
+    overviewThumbs = thumbsIo.submit(() -> {
       int n = 16;
       Bitmap[] thumbs = new Bitmap[n];
       MediaMetadataRetriever r = new MediaMetadataRetriever();
       try {
         r.setDataSource(this, uri);
-        for (int i = 0; i < n && !isDestroyed(); i++) {
-          long t = (long) ((i + .5) * info.durationMs / n) * 1000;
+        for (int i = 0; i < n && !Thread.currentThread().isInterrupted(); i++) {
+          long t = (long) ((i + .5) * duration / n) * 1000;
           thumbs[i] = r.getScaledFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 192, 108);
           if (i % 4 == 3 || i == n - 1) {
             Bitmap[] copy = thumbs.clone();
-            main.post(() -> { timeline.setThumbs(copy); overview.invalidate(); });
+            main.post(() -> {
+              if (!previewReady || isFinishing() || isDestroyed()) return;
+              timeline.setThumbs(copy);
+              overview.invalidate();
+            });
           }
         }
       } catch (Exception ignored) {
       } finally {
         try { r.release(); } catch (Exception ignored) {}
       }
-      main.post(this::requestDetailThumbs);
+      if (!Thread.currentThread().isInterrupted()) {
+        main.post(() -> {
+          if (previewReady) overviewLoaded = true;
+        });
+      }
     });
   }
 
@@ -2975,35 +3092,53 @@ public final class EditorActivity extends Activity {
 
   /** Debounced: sharper thumbnails for whatever range the timeline shows now. */
   private void requestDetailThumbs() {
+    if (!previewReady) return;
+    thumbsGen.incrementAndGet();
+    if (detailThumbs != null) detailThumbs.cancel(true);
     main.removeCallbacks(detailJob);
     main.postDelayed(detailJob, 280);
   }
 
   private void loadDetailThumbs() {
-    if (info == null) return;
+    if (!previewReady || isFinishing() || isDestroyed()) return;
     long vs = timeline.viewStart(), ve = timeline.viewEnd();
     if (ve - vs >= info.durationMs * 0.7) {
       timeline.setDetailThumbs(0, 0, new Bitmap[0]);
       return;
     }
     int gen = thumbsGen.incrementAndGet();
-    thumbsIo.execute(() -> {
+    detailThumbs = thumbsIo.submit(() -> {
+      if (gen != thumbsGen.get() || Thread.currentThread().isInterrupted()) return;
       int n = 10;
       Bitmap[] out = new Bitmap[n];
       MediaMetadataRetriever r = new MediaMetadataRetriever();
       try {
         r.setDataSource(this, uri);
         for (int i = 0; i < n; i++) {
-          if (gen != thumbsGen.get() || isDestroyed()) return;
+          if (gen != thumbsGen.get() || Thread.currentThread().isInterrupted()) return;
           long t = vs + (long) ((i + .5) * (ve - vs) / n);
           out[i] = r.getScaledFrameAtTime(t * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 192, 108);
         }
-        if (gen == thumbsGen.get()) main.post(() -> timeline.setDetailThumbs(vs, ve, out));
+        main.post(() -> {
+          if (gen == thumbsGen.get() && previewReady && !isFinishing() && !isDestroyed()) {
+            timeline.setDetailThumbs(vs, ve, out);
+          }
+        });
       } catch (Exception ignored) {
       } finally {
         try { r.release(); } catch (Exception ignored) {}
       }
     });
+  }
+
+  private void cancelThumbs() {
+    main.removeCallbacks(detailJob);
+    thumbsGen.incrementAndGet();
+    if (detailThumbs != null) detailThumbs.cancel(true);
+    if (overviewThumbs != null) {
+      overviewThumbs.cancel(true);
+      overviewThumbs = null;
+    }
   }
 
   private Bitmap frameAt(long ms, int w, int h) {
@@ -3032,6 +3167,7 @@ public final class EditorActivity extends Activity {
   @Override
   protected void onPause() {
     super.onPause();
+    main.removeCallbacks(tick);
     if (main.hasCallbacks(saveLayers)) {
       main.removeCallbacks(saveLayers);
       saveLayers.run();
@@ -3043,6 +3179,8 @@ public final class EditorActivity extends Activity {
   protected void onResume() {
     super.onResume();
     restorePreviewAfterExport();
+    main.removeCallbacks(tick);
+    if (player != null) main.post(tick);
     if (sheet != null && sheet.getVisibility() == View.VISIBLE && ExportService.status.isBusy()) showSheet(true);
   }
 
@@ -3051,7 +3189,8 @@ public final class EditorActivity extends Activity {
     cancelAnalysis = true;
     if (captionCancel != null) captionCancel.set(true);
     endCaptionProgress();
-    thumbsGen.incrementAndGet();
+    cancelAudioLoad();
+    cancelThumbs();
     cancelPanelAnimation();
     if (timelineAnim != null) {
       timelineAnim.removeAllListeners();
