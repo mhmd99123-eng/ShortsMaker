@@ -42,6 +42,8 @@ public final class ExportService extends Service {
   private boolean cancelled;
   /** This service instance has accepted its one export. */
   private boolean working;
+  /** The clip that already had its second try. */
+  private int retried = -1;
   private Uri source;
   private String baseName;
   private List<Clip> clips;
@@ -147,6 +149,7 @@ public final class ExportService extends Service {
   }
 
   private void next() {
+    main.removeCallbacks(poll);
     if (cancelled) {
       finish("تم الإلغاء", null);
       return;
@@ -196,6 +199,13 @@ public final class ExportService extends Service {
                     public void onError(
                         Composition composition, ExportResult result, ExportException e) {
                       ErrorLog.record("Export clip " + (status.index + 1), e);
+                      // A busy phone can leave the encoder stuck; a fresh start usually gets through.
+                      if (e.errorCode == ExportException.ERROR_CODE_MUXING_TIMEOUT && retried != status.index) {
+                        retried = status.index;
+                        if (temp != null) temp.delete();
+                        main.post(ExportService.this::next);
+                        return;
+                      }
                       finish(null, "تعذّر التصدير على هذا الجهاز (" + e.getErrorCodeName() + ")");
                     }
                   })
