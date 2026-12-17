@@ -10,7 +10,10 @@ import android.provider.MediaStore;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.audio.SonicAudioProcessor;
 import androidx.media3.effect.FrameDropEffect;
+import androidx.media3.effect.SpeedChangeEffect;
 import androidx.media3.transformer.*;
 import java.io.*;
 import java.text.SimpleDateFormat;
@@ -49,15 +52,18 @@ public final class ExportService extends Service {
   /** Media time for the layers: the clip's start plus the time since its first frame. */
   private static final class ExportClock implements LayerRenderer.Clock {
     private final long clipStart;
+    private final float speed;
     private long firstPts = -1;
 
-    ExportClock(long clipStart) {
+    ExportClock(long clipStart, float speed) {
       this.clipStart = clipStart;
+      this.speed = speed;
     }
 
     public synchronized long mediaMs(long pts) {
       if (firstPts < 0) firstPts = pts;
-      return clipStart + Math.max(0, pts - firstPts) / 1000;
+      // Frames arrive already sped up; layers follow the source video.
+      return clipStart + (long) (Math.max(0, pts - firstPts) * (double) speed / 1000);
     }
 
     public long clipStartMs() {
@@ -147,7 +153,7 @@ public final class ExportService extends Service {
       return;
     }
     Clip c = clips.get(status.index);
-    style.clock = new ExportClock(c.startMs);
+    style.clock = new ExportClock(c.startMs, style.speed);
     status.percent = 0;
     update("شورت " + (status.index + 1) + " من " + status.total + " · جارٍ البدء…");
     try {
@@ -157,6 +163,7 @@ public final class ExportService extends Service {
         fps = Clip.Info.read(this, source).fps;
       } catch (Exception ignored) {
       }
+      fps *= style.speed;
       boolean high = !cap30 && fps > 40;
       int bitrate = (int) Math.min(40_000_000L, (long) style.outW * style.outH * (high ? 7 : 5));
       transformer =
@@ -189,8 +196,17 @@ public final class ExportService extends Service {
                   })
               .build();
       List<Effect> video = new ArrayList<>();
+      if (style.speed != 1) video.add(new SpeedChangeEffect(style.speed));
       if (cap30 && fps > 40) video.add(FrameDropEffect.createDefaultFrameDropEffect(30f));
+      else if (fps > 70) video.add(FrameDropEffect.createDefaultFrameDropEffect(60f));
       video.add(new ShortFrameEffect(style));
+      List<AudioProcessor> sound = new ArrayList<>();
+      if (style.speed != 1) {
+        SonicAudioProcessor tempo = new SonicAudioProcessor();
+        tempo.setSpeed(style.speed);
+        sound.add(tempo);
+      }
+      if (style.videoVolume != 1) sound.add(new VolumeProcessor(style.videoVolume));
       MediaItem item =
           new MediaItem.Builder()
               .setUri(source)
@@ -202,11 +218,27 @@ public final class ExportService extends Service {
               .build();
       EditedMediaItem edited =
           new EditedMediaItem.Builder(item)
-              .setEffects(new Effects(Collections.emptyList(), video))
+              .setRemoveAudio(style.videoVolume <= 0)
+              .setEffects(new Effects(sound, video))
               .build();
+      List<EditedMediaItemSequence> sequences = new ArrayList<>();
+      sequences.add(new EditedMediaItemSequence.Builder(Collections.singletonList(edited)).build());
+      if (hasMusic())
+        // Repeats until the Short ends.
+        sequences.add(
+            new EditedMediaItemSequence.Builder(
+                    Collections.singletonList(
+                        new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(new File(style.music))))
+                            .setRemoveVideo(true)
+                            .setEffects(
+                                new Effects(
+                                    Collections.singletonList(new VolumeProcessor(style.musicVolume)),
+                                    Collections.emptyList()))
+                            .build()))
+                .setIsLooping(true)
+                .build());
       Composition composition =
-          new Composition.Builder(
-                  new EditedMediaItemSequence.Builder(Collections.singletonList(edited)).build())
+          new Composition.Builder(sequences)
               .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
               .build();
       clipStartedAt = SystemClock.elapsedRealtime();
@@ -216,6 +248,10 @@ public final class ExportService extends Service {
       ErrorLog.record("Export start", e);
       finish(null, "تعذّر بدء التصدير: " + e.getMessage());
     }
+  }
+
+  private boolean hasMusic() {
+    return !style.music.isEmpty() && style.musicVolume > 0 && new File(style.music).exists();
   }
 
   private final Runnable poll =

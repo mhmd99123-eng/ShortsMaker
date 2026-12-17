@@ -16,7 +16,7 @@ import org.json.JSONObject;
  * 720p preview and the 1080p export.
  */
 final class Layer {
-  static final int TEXT = 0, IMAGE = 1, VIDEO = 2, WAVE = 3;
+  static final int TEXT = 0, IMAGE = 1, VIDEO = 2, WAVE = 3, CAPTIONS = 4;
 
   String id = UUID.randomUUID().toString();
   final int type;
@@ -26,6 +26,8 @@ final class Layer {
   float scale = .3f;
   float rotation = 0f;
   float opacity = 1f;
+  /** When it shows, in milliseconds of the finished Short. to = 0 means until the end. */
+  long from = 0, to = 0;
 
   // text
   String text = "";
@@ -53,6 +55,15 @@ final class Layer {
   boolean gradient = true;
   float sensitivity = 1f;
 
+  // captions: written speech, styled with the text fields above
+  List<Cue> cues = java.util.Collections.emptyList();
+  /** The video the cues belong to. */
+  String source = "";
+  /** Words on screen at once; 0 = whole sentences. */
+  int perCue = 4;
+  /** Colour of the word being spoken, or 0 for none. */
+  int spoken = 0xffffd84a;
+
   Layer(int type) {
     this.type = type;
     lockAspect = type == IMAGE || type == VIDEO;
@@ -63,6 +74,15 @@ final class Layer {
     l.text = s;
     l.scale = .07f;
     l.stroke = .08f;
+    return l;
+  }
+
+  static Layer captions() {
+    Layer l = new Layer(CAPTIONS);
+    l.scale = .062f;
+    l.stroke = .12f;
+    l.boxWidth = .8f;
+    l.y = .71f;
     return l;
   }
 
@@ -83,7 +103,17 @@ final class Layer {
   }
 
   boolean animated() {
-    return type == WAVE || (type == VIDEO && frames > 1);
+    return type == WAVE || type == CAPTIONS || (type == VIDEO && frames > 1);
+  }
+
+  /** Drawn with a font (and edited like text). */
+  boolean isText() {
+    return type == TEXT || type == CAPTIONS;
+  }
+
+  boolean visibleAt(long shortMs) {
+    if (type == CAPTIONS) return !cues.isEmpty();
+    return shortMs >= from && (to <= 0 || shortMs < to);
   }
 
   String label() {
@@ -95,6 +125,8 @@ final class Layer {
         return "صورة";
       case VIDEO:
         return "فيديو";
+      case CAPTIONS:
+        return "الكلام المكتوب";
       default:
         return "موجة صوتية";
     }
@@ -115,7 +147,58 @@ final class Layer {
     o.put("bg", bg).put("bgColor", bgColor).put("shadow", shadow).put("boxWidth", boxWidth);
     o.put("path", path).put("aspect", aspect).put("lockAspect", lockAspect).put("radius", radius).put("frames", frames).put("fps", fps);
     o.put("waveStyle", waveStyle).put("bars", bars).put("gradient", gradient).put("sensitivity", sensitivity);
+    o.put("from", from).put("to", to);
+    if (type == CAPTIONS) o.put("cues", cuesJson(cues)).put("source", source).put("perCue", perCue).put("spoken", spoken);
     return o;
+  }
+
+  private static JSONArray cuesJson(List<Cue> cues) throws Exception {
+    JSONArray a = new JSONArray();
+    for (Cue c : cues) {
+      JSONObject o = new JSONObject().put("s", c.start).put("e", c.end).put("t", c.text);
+      if (c.starts != null) {
+        JSONArray w = new JSONArray();
+        for (long x : c.starts) w.put(x);
+        o.put("w", w);
+      }
+      a.put(o);
+    }
+    return a;
+  }
+
+  private static List<Cue> cuesFrom(JSONArray a) {
+    List<Cue> out = new ArrayList<>();
+    for (int i = 0; a != null && i < a.length(); i++) {
+      JSONObject o = a.optJSONObject(i);
+      if (o == null) continue;
+      JSONArray w = o.optJSONArray("w");
+      long[] starts = w == null ? null : new long[w.length()];
+      for (int k = 0; w != null && k < w.length(); k++) starts[k] = w.optLong(k);
+      out.add(new Cue(o.optLong("s"), o.optLong("e"), o.optString("t"), starts));
+    }
+    return Cue.tidy(out);
+  }
+
+  // Written speech is kept per video, so coming back to a video brings it back.
+
+  private static File cuesFile(Context c, String source) {
+    return new File(c.getFilesDir(), "cues-" + UUID.nameUUIDFromBytes(source.getBytes(StandardCharsets.UTF_8)) + ".json");
+  }
+
+  static List<Cue> loadCues(Context c, String source) {
+    try {
+      File f = cuesFile(c, source);
+      if (f.exists()) return cuesFrom(new JSONArray(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)));
+    } catch (Exception e) {
+      ErrorLog.record("Load captions", e);
+    }
+    return java.util.Collections.emptyList();
+  }
+
+  private static void saveCues(Context c, Layer l) throws Exception {
+    File f = cuesFile(c, l.source);
+    if (l.cues.isEmpty()) f.delete();
+    else Files.write(f.toPath(), cuesJson(l.cues).toString().getBytes(StandardCharsets.UTF_8));
   }
 
   static Layer fromJson(JSONObject o) {
@@ -146,6 +229,14 @@ final class Layer {
     l.bars = o.optInt("bars", 32);
     l.gradient = o.optBoolean("gradient", true);
     l.sensitivity = (float) o.optDouble("sensitivity", 1);
+    l.from = o.optLong("from", 0);
+    l.to = o.optLong("to", 0);
+    if (l.type == CAPTIONS) {
+      l.cues = cuesFrom(o.optJSONArray("cues"));
+      l.source = o.optString("source", "");
+      l.perCue = o.optInt("perCue", l.perCue);
+      l.spoken = o.optInt("spoken", l.spoken);
+    }
     return l;
   }
 
@@ -176,7 +267,10 @@ final class Layer {
   static void save(Context c, List<Layer> layers) {
     try {
       JSONArray a = new JSONArray();
-      for (Layer l : layers) a.put(l.toJson());
+      for (Layer l : layers) {
+        a.put(l.toJson());
+        if (l.type == CAPTIONS && !l.source.isEmpty()) saveCues(c, l);
+      }
       File tmp = new File(c.getFilesDir(), "layers.json.tmp");
       Files.write(tmp.toPath(), a.toString().getBytes(StandardCharsets.UTF_8));
       tmp.renameTo(new File(c.getFilesDir(), "layers.json"));
@@ -189,7 +283,7 @@ final class Layer {
     File[] files = dir(c).listFiles();
     if (files == null) return;
     for (File f : files) {
-      boolean used = false;
+      boolean used = Templates.uses(c, f);
       for (Layer l : layers) used |= f.getAbsolutePath().equals(l.path);
       if (!used) deleteTree(f);
     }

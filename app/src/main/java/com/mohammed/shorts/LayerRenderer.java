@@ -29,16 +29,31 @@ final class LayerRenderer {
   private final Map<String, Object[]> videoFrames = new HashMap<>(); // id -> {index, bitmap}
   private final Map<String, Object[]> layouts = new HashMap<>(); // id -> {key, layout}
   private float[] bandBuf = new float[64];
+  /** Source-video time being drawn; decides which caption shows. */
+  long now;
 
   // ---------------------------------------------------------------- measuring
 
+  /** What a text layer says now. Between captions this is the closest one, so it can be framed. */
+  private String words(Layer l) {
+    if (l.type != Layer.CAPTIONS) return l.text;
+    Cue c = Cue.near(l.cues, now);
+    return c == null ? "" : c.text;
+  }
+
   private StaticLayout layout(Layer l, int W) {
-    String key = l.text + "|" + l.font + "|" + l.scale + "|" + l.align + "|" + l.boxWidth + "|" + W;
-    Object[] cached = layouts.get(l.id);
+    return layout(l, W, -1);
+  }
+
+  /** {@code spoken}: index of the word to colour, or -1 for plain text. */
+  private StaticLayout layout(Layer l, int W, int spoken) {
+    String content = words(l), slot = spoken < 0 ? l.id : l.id + "#";
+    String key = content + "|" + (spoken < 0 ? "" : spoken + "," + l.spoken + "," + l.opacity) + "|" + l.font + "|" + l.scale + "|" + l.align + "|" + l.boxWidth + "|" + W;
+    Object[] cached = layouts.get(slot);
     if (cached != null && key.equals(cached[0])) return (StaticLayout) cached[1];
     tp.setTypeface(Fonts.get(l.font));
     tp.setTextSize(Math.max(4, l.scale * W));
-    String text = l.text.isEmpty() ? " " : l.text;
+    String text = content.isEmpty() ? " " : content;
     int width;
     if (l.boxWidth > 0) {
       width = Math.max(1, Math.round(l.boxWidth * W));
@@ -50,13 +65,23 @@ final class LayerRenderer {
     }
     Layout.Alignment a =
         l.align == 0 ? Layout.Alignment.ALIGN_CENTER : l.align == 1 ? Layout.Alignment.ALIGN_OPPOSITE : Layout.Alignment.ALIGN_NORMAL;
+    CharSequence shown = text;
+    if (spoken >= 0) {
+      int a0 = 0;
+      for (int i = 0; i < spoken && a0 >= 0; i++) a0 = text.indexOf(' ', a0) + 1;
+      int b0 = text.indexOf(' ', a0);
+      android.text.SpannableString s = new android.text.SpannableString(text);
+      int color = (l.spoken & 0x00ffffff) | (Math.round(255 * l.opacity) << 24);
+      s.setSpan(new android.text.style.ForegroundColorSpan(color), a0, b0 < 0 ? text.length() : b0, 0);
+      shown = s;
+    }
     StaticLayout sl =
-        StaticLayout.Builder.obtain(text, 0, text.length(), new TextPaint(tp), width)
+        StaticLayout.Builder.obtain(shown, 0, text.length(), new TextPaint(tp), width)
             .setAlignment(a)
             .setIncludePad(false)
             .setLineSpacing(0, 1.05f)
             .build();
-    layouts.put(l.id, new Object[] {key, sl});
+    layouts.put(slot, new Object[] {key, sl});
     return sl;
   }
 
@@ -66,7 +91,7 @@ final class LayerRenderer {
 
   /** Unrotated size of a layer in pixels for a frame of width W: {w, h}. */
   float[] size(Layer l, int W) {
-    if (l.type == Layer.TEXT) {
+    if (l.isText()) {
       StaticLayout sl = layout(l, W);
       float pad = textPadding(l) * W;
       return new float[] {sl.getWidth() + pad * 2, sl.getHeight() + pad * 2};
@@ -88,13 +113,18 @@ final class LayerRenderer {
   // ---------------------------------------------------------------- drawing
 
   void draw(Canvas c, int W, int H, List<Layer> layers, long mediaMs, long clipMs, AudioData audio) {
+    now = mediaMs;
     for (Layer l : layers) {
       int save = c.save();
       c.translate(l.x * W, l.y * H);
       c.rotate(l.rotation);
       switch (l.type) {
         case Layer.TEXT:
-          drawText(c, l, W);
+          drawText(c, l, W, -1);
+          break;
+        case Layer.CAPTIONS:
+          Cue cue = Cue.at(l.cues, mediaMs);
+          if (cue != null) drawText(c, l, W, l.spoken != 0 && cue.text.indexOf(' ') > 0 ? cue.wordAt(mediaMs) : -1);
           break;
         case Layer.IMAGE:
           drawBitmap(c, l, W, image(l));
@@ -110,7 +140,7 @@ final class LayerRenderer {
     }
   }
 
-  private void drawText(Canvas c, Layer l, int W) {
+  private void drawText(Canvas c, Layer l, int W, int spoken) {
     StaticLayout sl = layout(l, W);
     float th = l.scale * W;
     float w = sl.getWidth(), h = sl.getHeight();
@@ -137,6 +167,11 @@ final class LayerRenderer {
       paint.clearShadowLayer();
       if (l.shadow) paint.setShadowLayer(th * .12f, 0, th * .05f, (alpha * 6 / 10) << 24);
       sl.draw(c);
+    }
+    if (spoken >= 0) {
+      // Same line breaks as the outline above; only one word has another colour.
+      sl = layout(l, W, spoken);
+      paint = sl.getPaint();
     }
     paint.setStyle(Paint.Style.FILL);
     paint.setColor(l.color);

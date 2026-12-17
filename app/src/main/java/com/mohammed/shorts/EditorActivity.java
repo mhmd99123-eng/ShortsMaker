@@ -34,8 +34,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class EditorActivity extends Activity {
   private static final long[] LENGTHS = {15_000, 30_000, 60_000, 90_000, 120_000, 180_000};
   private static final String[] LENGTH_LABELS = {"15ث", "30ث", "60ث", "90ث", "2د", "3د"};
-  private static final String[] TOOL_NAMES = {"قص", "ذكي", "إضافة", "الشكل", "الاسم", "المقاطع"};
-  private static final String[] TOOL_ICONS = {"scissors", "magic", "plus", "sliders", "text", "stack"};
+  private static final String[] TOOL_NAMES = {"قص", "ذكي", "إضافة", "الشكل", "الاسم", "المقاطع", "الكلام", "الصوت"};
+  private static final String[] TOOL_ICONS = {"scissors", "magic", "plus", "sliders", "text", "stack", "speech", "music"};
+  private static final int TOOL_SPEECH = 6, TOOL_SOUND = 7;
+  /** Order on screen. The numbers are the tools' fixed indexes. */
+  private static final int[] TOOL_ORDER = {0, 1, TOOL_SPEECH, 2, TOOL_SOUND, 3, 4, 5};
   private static final float PANEL_MINI = .26f, PANEL_MID = .40f, PANEL_MAX = .60f;
   private static final float TRIM_PANEL_HEIGHT = .30f;
 
@@ -70,7 +73,7 @@ public final class EditorActivity extends Activity {
   private ValueAnimator panelAnim, timelineAnim;
   private int panelHeight;
   private boolean fullscreen, panelReducedForPreview;
-  private View[] tools = new View[6];
+  private View[] tools = new View[8];
 
   // trim panel
   private final List<TextView> lengthChips = new ArrayList<>();
@@ -98,8 +101,7 @@ public final class EditorActivity extends Activity {
   // look + name
   private final Map<String, LinearLayout> sliders = new HashMap<>();
   private final List<TextView> bgChips = new ArrayList<>();
-  private final List<TextView> markChips = new ArrayList<>();
-  private LinearLayout swatches, markControls;
+  private LinearLayout swatches, markControls, markRemoved;
 
   // export
   private int quality = 1;
@@ -216,6 +218,8 @@ public final class EditorActivity extends Activity {
     previewBox.setClipToOutline(true);
     texture = new TextureView(this);
     previewBox.addView(texture, new FrameLayout.LayoutParams(-1, -1));
+    safeZone = buildSafeZone();
+    previewBox.addView(safeZone, new FrameLayout.LayoutParams(-1, -1));
     playIcon = new ImageView(this);
     playIcon.setImageDrawable(new Ui.Glyph("play", 0xffffffff));
     playIcon.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -320,16 +324,19 @@ public final class EditorActivity extends Activity {
       ImageView ic = new ImageView(this);
       ic.setImageDrawable(new Ui.Glyph(TOOL_ICONS[i], Ui.MUTED));
       b.addView(ic, new LinearLayout.LayoutParams(dp(24), dp(24)));
-      TextView l = Ui.text(this, TOOL_NAMES[i], 12, Ui.MUTED);
+      TextView l = Ui.text(this, TOOL_NAMES[i], 11, Ui.MUTED);
       l.setGravity(Gravity.CENTER);
+      l.setSingleLine(true);
       b.addView(l, Ui.lp(-2, -2, dp(4)));
       b.setPadding(0, dp(8), 0, dp(8));
       b.setOnClickListener(v -> openTool(k));
       Ui.pressable(b);
       toolButtons.add(b);
+    }
+    for (int k : TOOL_ORDER) {
       LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
-      lp.setMargins(dp(3), 0, dp(3), 0);
-      toolbar.addView(b, lp);
+      lp.setMargins(dp(1), 0, dp(1), 0);
+      toolbar.addView(toolButtons.get(k), lp);
     }
     col.addView(toolbar, Ui.lp(-1, -2, dp(4)));
 
@@ -339,6 +346,8 @@ public final class EditorActivity extends Activity {
     tools[3] = buildLook();
     tools[4] = buildMarkCard();
     tools[5] = buildClips();
+    tools[TOOL_SPEECH] = speechPanel = Ui.column(this);
+    tools[TOOL_SOUND] = buildSound();
     loadLayers();
 
     buildBubble();
@@ -372,8 +381,9 @@ public final class EditorActivity extends Activity {
     boolean wasOpen = openTool >= 0;
     openTool = i;
     panelReducedForPreview = false;
-    panelTitle.setText(i == 1 ? "✨ أفضل اللقطات" : i == 2 ? "إضافة" : i == 4 ? "اسم القناة" : TOOL_NAMES[i]);
+    panelTitle.setText(i == 1 ? "✨ أفضل اللقطات" : i == 2 ? "إضافة" : i == 4 ? "اسم القناة" : i == TOOL_SPEECH ? "الكلام المكتوب" : i == TOOL_SOUND ? "الصوت والموسيقى" : TOOL_NAMES[i]);
     if (i == 2) renderLayersPanel();
+    if (i == TOOL_SPEECH) renderSpeechPanel();
     panelBody.removeAllViews();
     View v = tools[i];
     panelBody.addView(v);
@@ -381,7 +391,7 @@ public final class EditorActivity extends Activity {
     v.setTranslationY(dp(14));
     v.animate().alpha(1f).translationY(0).setDuration(280).setInterpolator(Ui.EASE).start();
     for (int k = 0; k < toolButtons.size(); k++) styleTool(k, k == i);
-    panelHeight = panelPixels(i == 0 ? TRIM_PANEL_HEIGHT : i == 1 ? PANEL_MID : PANEL_MINI);
+    panelHeight = panelPixels(i == 0 ? TRIM_PANEL_HEIGHT : i == 1 || i == TOOL_SPEECH || i == TOOL_SOUND ? PANEL_MID : PANEL_MINI);
     animatePanel(panelHeight, wasOpen ? 220 : 380);
     updateTimelineRows(true);
     hideBubble();
@@ -595,6 +605,7 @@ public final class EditorActivity extends Activity {
   static final class PreviewClock implements LayerRenderer.Clock {
     private volatile long pos, at, clipStart;
     private volatile boolean playing;
+    volatile float speed = 1f;
 
     void update(long p, boolean isPlaying, long start) {
       pos = p;
@@ -609,7 +620,7 @@ public final class EditorActivity extends Activity {
     }
 
     public long mediaMs(long pts) {
-      return playing ? pos + (SystemClock.elapsedRealtime() - at) : pos;
+      return playing ? pos + (long) ((SystemClock.elapsedRealtime() - at) * speed) : pos;
     }
 
     public long clipStartMs() {
@@ -676,7 +687,7 @@ public final class EditorActivity extends Activity {
           if (snappedY) c.drawLine(0, h / 2f, w, h / 2f, p);
         }
         Layer l = selected;
-        if (l != null && layers.contains(l)) {
+        if (l != null && framed(l)) {
           LayerResize.Box box = layerBox(l);
           float halfW = box.width * w / 2 + dp(4), halfH = box.height * w / 2 + dp(4);
           c.translate(l.x * w, l.y * h);
@@ -707,7 +718,7 @@ public final class EditorActivity extends Activity {
 
   private LayerHandle handleAt(float x, float y) {
     Layer l = selected;
-    if (l == null || !layers.contains(l)) return null;
+    if (l == null || !framed(l)) return null;
     int w = previewBox.getWidth(), h = previewBox.getHeight();
     LayerResize.Box box = layerBox(l);
     float dx = x - l.x * w, dy = y - l.y * h;
@@ -763,7 +774,8 @@ public final class EditorActivity extends Activity {
 
           @Override
           public boolean onDoubleTap(MotionEvent e) {
-            if (layer != null && layer.type == Layer.TEXT) {
+            if (layer != null && layer.type == Layer.CAPTIONS) editSpokenCue();
+            else if (layer != null && layer.type == Layer.TEXT) {
               select(layer);
               openTextEditor(layer);
             } else toggleFullscreen();
@@ -913,7 +925,7 @@ public final class EditorActivity extends Activity {
       int sx = handle.sx, sy = handle.sy;
       float min = minLayerSize();
       LayerResize.Box box;
-      if (layer.type == Layer.TEXT) {
+      if (layer.isText()) {
         float previousWidth = layer.boxWidth, previousScale = layer.scale;
         box = LayerResize.drag(startBox, startRotation, sx, sy, dragX, dragY, sy != 0,
             0, 0, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY);
@@ -951,7 +963,7 @@ public final class EditorActivity extends Activity {
         setSlider("markSize", style.markSize);
       } else {
         float min = minLayerSize();
-        if (layer.type == Layer.TEXT) setTextScale(layer, startScale * factor, min);
+        if (layer.isText()) setTextScale(layer, startScale * factor, min);
         else layer.scale = LayerResize.clamp(startScale * factor, Math.max(min, min / layer.aspect),
             Math.max(MAX_LAYER_WIDTH, startScale));
         layer.rotation = LayerResize.snapRotation(startRotation + angle, 90);
@@ -1001,13 +1013,28 @@ public final class EditorActivity extends Activity {
     }
   }
 
+  /** Can be shown with handles. Written speech without any cue has nothing to frame. */
+  private boolean framed(Layer l) {
+    return layers.contains(l) && (l.type != Layer.CAPTIONS || !l.cues.isEmpty());
+  }
+
+  /** Where the playhead is in the finished Short. */
+  private long shortTime() {
+    return player == null ? 0 : (long) (Math.max(0, player.getCurrentPosition() - timeline.start()) / style.speed);
+  }
+
+  private long shortLength() {
+    return (long) ((timeline.end() - timeline.start()) / style.speed);
+  }
+
   private Layer layerAt(float x, float y) {
     int w = previewBox.getWidth(), h = previewBox.getHeight();
     float px = x * style.outW / w, py = y * style.outH / h;
     float slop = style.outW / (float) w;
-    if (selected != null && uiRenderer.hit(selected, style.outW, style.outH, px, py, dp(14) * slop)) return selected;
+    if (selected != null && framed(selected) && uiRenderer.hit(selected, style.outW, style.outH, px, py, dp(14) * slop)) return selected;
     for (int i = layers.size() - 1; i >= 0; i--) {
       Layer l = layers.get(i);
+      if (!l.visibleAt(shortTime())) continue;
       if (uiRenderer.hit(l, style.outW, style.outH, px, py, dp(10) * slop)) return l;
     }
     return null;
@@ -1307,8 +1334,53 @@ public final class EditorActivity extends Activity {
 
   // ---------------------------------------------------------------- look tool
 
+  /**
+   * Shades what YouTube usually covers on a phone: its bar on top, the title at the bottom and
+   * the buttons on the right. Approximate, and only in the preview.
+   */
+  private View buildSafeZone() {
+    View v = new View(this) {
+      final Paint shade = new Paint(), line = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+      @Override
+      protected void onDraw(Canvas c) {
+        float w = getWidth(), h = getHeight();
+        float l = w * 65 / 1080, t = h * 288 / 1920, r = w * (1080 - 130) / 1080, b = h * (1920 - 422) / 1920;
+        shade.setColor(0x44ff5c7a);
+        c.drawRect(0, 0, w, t, shade);
+        c.drawRect(0, b, w, h, shade);
+        c.drawRect(0, t, l, b, shade);
+        c.drawRect(r, t, w, b, shade);
+        line.setStyle(Paint.Style.STROKE);
+        line.setStrokeWidth(dp(1));
+        line.setColor(0xccffffff);
+        line.setPathEffect(new DashPathEffect(new float[] {dp(5), dp(4)}, 0));
+        c.drawRect(l, t, r, b, line);
+      }
+    };
+    v.setVisibility(getSharedPreferences("editor", 0).getBoolean("safeZone", false) ? View.VISIBLE : View.GONE);
+    return v;
+  }
+
   private View buildLook() {
     LinearLayout c = Ui.column(this);
+    LinearLayout safe = Ui.row(this);
+    safe.addView(Ui.text(this, "حدود يوتيوب (بالمعاينة فقط)", 14, Ui.TEXT), new LinearLayout.LayoutParams(0, -2, 1));
+    safe.addView(chipRow(new String[] {"إظهار", "إخفاء"}, safeZone.getVisibility() == View.VISIBLE ? 0 : 1, k -> {
+      safeZone.setVisibility(k == 0 ? View.VISIBLE : View.GONE);
+      getSharedPreferences("editor", 0).edit().putBoolean("safeZone", k == 0).apply();
+    }));
+    c.addView(safe);
+    c.addView(Ui.text(this, "المظلل بالأحمر تغطيه غالبًا أزرار يوتيوب وعنوانه.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(4)));
+    c.addView(label("قوالبي"));
+    templatesRow = Ui.row(this);
+    HorizontalScrollView ts = new HorizontalScrollView(this);
+    ts.setHorizontalScrollBarEnabled(false);
+    ts.addView(templatesRow);
+    c.addView(ts, Ui.lp(-1, -2, dp(2)));
+    c.addView(Ui.text(this, "القالب يحفظ الشكل والاسم والطبقات. اضغط مطوّل على القالب لحذفه.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(6)));
+    renderTemplates();
+    c.addView(Ui.space(this, 1), Ui.lp(1, 1, dp(14)));
     c.addView(Ui.text(this, "قوالب سريعة", 13, Ui.MUTED));
     HorizontalScrollView hs = new HorizontalScrollView(this);
     hs.setHorizontalScrollBarEnabled(false);
@@ -1458,19 +1530,14 @@ public final class EditorActivity extends Activity {
 
   private View buildMarkCard() {
     LinearLayout c = Ui.column(this);
+    markControls = Ui.column(this);
     LinearLayout head = Ui.row(this);
     head.addView(Ui.text(this, "يظهر على الشورت", 14, Ui.TEXT), new LinearLayout.LayoutParams(0, -2, 1));
-    String[] labels = {"إظهار", "إخفاء"};
-    for (int i = 0; i < 2; i++) {
-      boolean on = i == 0;
-      TextView chip = Ui.chip(this, labels[i], () -> { style.markOn = on; syncMark(); afterLook(true); });
-      markChips.add(chip);
-      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-      lp.setMarginStart(dp(8));
-      head.addView(chip, lp);
-    }
-    c.addView(head);
-    markControls = Ui.column(this);
+    head.addView(Ui.ghost(this, "احذف الاسم", "trash", () -> {
+      setMark(false);
+      Ui.toast(this, "انحذف الاسم ✓");
+    }));
+    markControls.addView(head);
     EditText text = new EditText(this);
     text.setSingleLine(true);
     text.setText(style.markText);
@@ -1504,18 +1571,34 @@ public final class EditorActivity extends Activity {
     markControls.addView(hs, Ui.lp(-1, -2, dp(6)));
     markControls.addView(Ui.text(this, "👆 اسحب الاسم بإصبعك فوق المعاينة، وكبّره أو صغّره بإصبعين.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(12)));
     c.addView(markControls);
+
+    markRemoved = Ui.column(this);
+    markRemoved.addView(Ui.text(this, "الاسم محذوف، وما راح يطلع في أي شورت لين ترجّعه.", 13, Ui.MUTED));
+    markRemoved.addView(Ui.ghost(this, "أضف الاسم", "plus", () -> {
+      if (text.getText().toString().trim().isEmpty()) text.setText(new ShortStyle().markText);
+      setMark(true);
+    }), Ui.lp(-1, dp(46), dp(12)));
+    c.addView(markRemoved);
     syncMark();
     return c;
   }
 
+  /** Removing keeps the text, size and place, so adding the name back restores it as it was. */
+  private void setMark(boolean on) {
+    style.markOn = on;
+    syncMark();
+    afterLook(true);
+  }
+
   private void syncMark() {
-    for (int i = 0; i < markChips.size(); i++) Ui.select(markChips.get(i), (i == 0) == style.markOn);
-    if (markControls != null) markControls.setAlpha(style.markOn ? 1f : .35f);
+    if (markControls == null || markRemoved == null) return;
+    markControls.setVisibility(style.markOn ? View.VISIBLE : View.GONE);
+    markRemoved.setVisibility(style.markOn ? View.GONE : View.VISIBLE);
   }
 
   // ---------------------------------------------------------------- layers (text, stickers, images, video, waves)
 
-  private static final int PICK_IMAGE = 21, PICK_VIDEO = 22, PICK_FONT = 23;
+  private static final int PICK_IMAGE = 21, PICK_VIDEO = 22, PICK_FONT = 23, PICK_SRT = 24, PICK_MUSIC = 25;
   private static final String[] STICKERS = {
     "🔥", "😂", "😱", "🤯", "😍", "👀", "👇", "👆", "👉", "✅", "❌", "⚠️",
     "💯", "⭐", "❤️", "💡", "🎯", "🚀", "🎮", "📌", "⏰", "💰", "🏆", "🤔",
@@ -1538,6 +1621,12 @@ public final class EditorActivity extends Activity {
   private void loadLayers() {
     layers.clear();
     layers.addAll(Layer.load(this));
+    String source = uri.toString();
+    for (Layer l : layers)
+      if (l.type == Layer.CAPTIONS && !source.equals(l.source)) {
+        l.source = source;
+        l.cues = Layer.loadCues(this, source);
+      }
     pushLayers(false);
   }
 
@@ -1631,9 +1720,11 @@ public final class EditorActivity extends Activity {
     videoProgress.setVisibility(View.GONE);
     layersPanel.addView(videoProgress, Ui.lp(-1, -2, dp(10)));
 
-    TextView h = Ui.text(this, layers.isEmpty() ? "" : "الطبقات (اللي تحت تطلع فوق)", 13, Ui.MUTED);
+    boolean none = true;
+    for (Layer l : layers) none &= !framed(l);
+    TextView h = Ui.text(this, none ? "" : "الطبقات (اللي تحت تطلع فوق)", 13, Ui.MUTED);
     layersPanel.addView(h, Ui.lp(-1, -2, dp(14)));
-    if (layers.isEmpty()) {
+    if (none) {
       TextView e = Ui.text(this, "أضف نص أو ملصق أو صورة أو فيديو أو موجة صوتية.\nتقدر تسحبها فوق المعاينة، وتكبّرها وتلفّها بإصبعين.", 13, Ui.MUTED);
       e.setGravity(Gravity.CENTER);
       e.setPadding(dp(12), dp(20), dp(12), dp(20));
@@ -1643,12 +1734,13 @@ public final class EditorActivity extends Activity {
     }
     for (int i = 0; i < layers.size(); i++) {
       Layer l = layers.get(i);
+      if (!framed(l)) continue;
       LinearLayout row = Ui.card(this);
       row.setOrientation(LinearLayout.HORIZONTAL);
       row.setGravity(Gravity.CENTER_VERTICAL);
       row.setPadding(dp(12), dp(8), dp(8), dp(8));
       ImageView ic = new ImageView(this);
-      ic.setImageDrawable(new Ui.Glyph(l.type == Layer.TEXT ? "text" : l.type == Layer.IMAGE ? "image" : l.type == Layer.VIDEO ? "video" : "wave", Ui.ACCENT2));
+      ic.setImageDrawable(new Ui.Glyph(l.type == Layer.TEXT ? "text" : l.type == Layer.CAPTIONS ? "speech" : l.type == Layer.IMAGE ? "image" : l.type == Layer.VIDEO ? "video" : "wave", Ui.ACCENT2));
       row.addView(ic, new LinearLayout.LayoutParams(dp(22), dp(22)));
       TextView t = Ui.text(this, l.label(), 14, Ui.TEXT);
       t.setSingleLine(true);
@@ -1698,7 +1790,9 @@ public final class EditorActivity extends Activity {
   }
 
   private void removeLayer(Layer l) {
-    layers.remove(l);
+    // Written speech keeps its look for next time; only the words go.
+    if (l.type == Layer.CAPTIONS) l.cues = Collections.emptyList();
+    else layers.remove(l);
     if (selected == l) selected = null;
     editingLayer = false;
     pushLayers(true);
@@ -1841,7 +1935,7 @@ public final class EditorActivity extends Activity {
     LinearLayout head = Ui.row(this);
     head.addView(Ui.ghost(this, "الطبقات", "back", () -> { editingLayer = false; select(null); }));
     head.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-    head.addView(Ui.iconButton(this, "copy", "نسخة", () -> {
+    if (l.type != Layer.CAPTIONS) head.addView(Ui.iconButton(this, "copy", "نسخة", () -> {
       Layer d = l.copy();
       d.id = java.util.UUID.randomUUID().toString();
       d.x = Math.min(.95f, l.x + .04f);
@@ -1855,7 +1949,7 @@ public final class EditorActivity extends Activity {
     head.addView(del, dl);
     c.addView(head);
 
-    if (l.type == Layer.TEXT) buildTextEditor(c, l);
+    if (l.isText()) buildTextEditor(c, l);
     else if (l.type == Layer.WAVE) buildWaveEditor(c, l);
     else {
       buildSizeSliders(c, l);
@@ -1865,6 +1959,7 @@ public final class EditorActivity extends Activity {
     }
     c.addView(layerSlider("الوضوح", .1f, 1f, l.opacity, v -> Math.round(v * 100) + "٪", v -> l.opacity = v));
     c.addView(layerSlider("الدوران", -180, 180, l.rotation, v -> Math.round(v) + "°", v -> l.rotation = v));
+    if (l.type != Layer.CAPTIONS) buildTiming(c, l);
     LinearLayout pos = Ui.row(this);
     pos.addView(Ui.ghost(this, "بالنص", null, () -> { l.x = .5f; l.y = .5f; pushLayers(true); }), new LinearLayout.LayoutParams(0, dp(42), 1));
     LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(0, dp(42), 1);
@@ -1877,6 +1972,16 @@ public final class EditorActivity extends Activity {
   }
 
   private void buildTextEditor(LinearLayout c, Layer l) {
+    if (l.type == Layer.CAPTIONS) {
+      c.addView(Ui.ghost(this, "عدّل الكلام نفسه", "speech", () -> openTool(TOOL_SPEECH)), Ui.lp(-1, dp(46), dp(10)));
+      c.addView(label("لون الكلمة وقت نطقها"));
+      c.addView(chipRow(new String[] {"ملوّنة", "بدون"}, l.spoken != 0 ? 0 : 1, k -> {
+        l.spoken = k == 0 ? 0xffffd84a : 0;
+        pushLayers(true);
+        renderLayersPanel();
+      }));
+      if (l.spoken != 0) c.addView(colorRow(l.spoken, col -> { l.spoken = col; pushLayers(true); }), Ui.lp(-1, -2, dp(8)));
+    }
     TextView edit = Ui.text(this, l.text.trim().isEmpty() ? "اكتب النص…" : l.text, 17, Ui.TEXT);
     edit.setTypeface(Fonts.get(l.font));
     edit.setMaxLines(3);
@@ -1886,7 +1991,7 @@ public final class EditorActivity extends Activity {
     Ui.icon(edit, "text", Ui.ACCENT2, 18);
     edit.setOnClickListener(v -> openTextEditor(l));
     Ui.pressable(edit);
-    c.addView(edit, Ui.lp(-1, -2, dp(10)));
+    if (l.type == Layer.TEXT) c.addView(edit, Ui.lp(-1, -2, dp(10)));
 
     c.addView(label("الخط"));
     HorizontalScrollView hs = new HorizontalScrollView(this);
@@ -1956,6 +2061,51 @@ public final class EditorActivity extends Activity {
     c.addView(chipRow(new String[] {"مع ظل", "بدون"}, l.shadow ? 0 : 1, k -> { l.shadow = k == 0; pushLayers(true); }));
   }
 
+  /** When the layer shows and hides, in seconds of the finished Short. */
+  private void buildTiming(LinearLayout c, Layer l) {
+    float length = Math.max(1000, shortLength());
+    c.addView(label("وقت الظهور"));
+    LinearLayout[] s = new LinearLayout[2];
+    Runnable sync = () -> {
+      Ui.setSlider(s[0], 0, length, Math.min(length, l.from));
+      Ui.setSlider(s[1], 0, length, l.to <= 0 ? length : Math.min(length, l.to));
+    };
+    s[0] = layerSlider("يظهر عند", 0, length, Math.min(length, l.from),
+        v -> v < 50 ? "البداية" : Ui.timeFine(Math.round(v)), v -> {
+          long to = l.to;
+          setTiming(l, v < 50 ? 0 : Math.round(v), to);
+          if (l.to != to) Ui.setSlider(s[1], 0, length, l.to <= 0 ? length : l.to);
+        });
+    s[1] = layerSlider("يختفي عند", 0, length, l.to <= 0 ? length : Math.min(length, l.to),
+        v -> v > length - 50 ? "النهاية" : Ui.timeFine(Math.round(v)), v -> {
+          long from = l.from;
+          setTiming(l, from, v > length - 50 ? 0 : Math.round(v));
+          if (l.from != from) Ui.setSlider(s[0], 0, length, l.from);
+        });
+    c.addView(s[0]);
+    c.addView(s[1]);
+    LinearLayout here = Ui.row(this);
+    here.addView(Ui.ghost(this, "يظهر من هنا", null, () -> { setTiming(l, shortTime(), l.to); pushLayers(true); sync.run(); }),
+        new LinearLayout.LayoutParams(0, dp(42), 1));
+    LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(0, dp(42), 1);
+    hl.setMarginStart(dp(8));
+    here.addView(Ui.ghost(this, "يختفي هنا", null, () -> { setTiming(l, l.from, Math.max(1, shortTime())); pushLayers(true); sync.run(); }), hl);
+    c.addView(here, Ui.lp(-1, -2, dp(6)));
+    c.addView(Ui.text(this, "«هنا» يعني مكان المؤشر الحالي بالفيديو.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(4)));
+  }
+
+  /** The edge being moved wins; the other one gives way so the layer never disappears. */
+  private void setTiming(Layer l, long from, long to) {
+    final long least = 300;
+    if (to > 0 && to - from < least) {
+      if (to == l.to) to = from + least >= shortLength() ? 0 : from + least;
+      else from = Math.max(0, to - least);
+      if (to > 0) to = Math.max(to, from + least);
+    }
+    l.from = from;
+    l.to = to;
+  }
+
   private void buildWaveEditor(LinearLayout c, Layer l) {
     c.addView(label("الشكل"));
     c.addView(chipRow(new String[] {"أعمدة", "متناظرة", "موجة", "دائرية", "نقاط", "طيف"}, l.waveStyle, k -> {
@@ -1982,6 +2132,8 @@ public final class EditorActivity extends Activity {
     if (code == PICK_FONT) {
       i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
           .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"font/ttf", "font/otf", "font/sfnt", "application/x-font-ttf", "application/x-font-otf", "application/font-sfnt", "application/vnd.ms-opentype", "application/octet-stream"});
+    } else if (code == PICK_SRT || code == PICK_MUSIC) {
+      i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type);
     } else if (Build.VERSION.SDK_INT >= 33) {
       i = new Intent(android.provider.MediaStore.ACTION_PICK_IMAGES).setType(type);
     } else {
@@ -2004,7 +2156,7 @@ public final class EditorActivity extends Activity {
         try {
           String key = Fonts.importFont(this, u);
           main.post(() -> {
-            if (selected != null && selected.type == Layer.TEXT) {
+            if (selected != null && selected.isText()) {
               selected.font = key;
               pushLayers(true);
             }
@@ -2049,6 +2201,10 @@ public final class EditorActivity extends Activity {
       });
     } else if (req == PICK_VIDEO) {
       extractVideo(u);
+    } else if (req == PICK_SRT) {
+      importSrt(u);
+    } else if (req == PICK_MUSIC) {
+      importMusic(u);
     }
   }
 
@@ -2241,14 +2397,16 @@ public final class EditorActivity extends Activity {
       renderQueue();
       sliders.clear();
       bgChips.clear();
-      markChips.clear();
       tools[3] = buildLook();
       tools[4] = buildMarkCard();
-      if (openTool == 3 || openTool == 4) {
+      tools[TOOL_SOUND] = buildSound();
+      applySound();
+      if (openTool == 3 || openTool == 4 || openTool == TOOL_SOUND) {
         panelBody.removeAllViews();
         panelBody.addView(tools[openTool]);
       }
       if (openTool == 2) renderLayersPanel();
+      if (openTool == TOOL_SPEECH) renderSpeechPanel();
       pushLayers(false);
       main.removeCallbacks(saveLayers);
       main.postDelayed(saveLayers, 200);
@@ -2456,6 +2614,534 @@ public final class EditorActivity extends Activity {
     if (openTool == 2) renderLayersPanel();
   }
 
+  // ---------------------------------------------------------------- templates
+
+  private View safeZone;
+  private LinearLayout templatesRow;
+
+  private void renderTemplates() {
+    templatesRow.removeAllViews();
+    LinearLayout.LayoutParams first = new LinearLayout.LayoutParams(-2, -2);
+    first.setMarginEnd(dp(8));
+    TextView add = Ui.chip(this, "+ احفظ الشكل الحالي", this::saveTemplate);
+    add.setTextColor(Ui.ACCENT2);
+    templatesRow.addView(add, first);
+    org.json.JSONArray all = Templates.load(this);
+    for (int i = 0; i < all.length(); i++) {
+      int index = i;
+      org.json.JSONObject t = all.optJSONObject(i);
+      if (t == null) continue;
+      TextView chip = Ui.chip(this, t.optString("name"), () -> applyTemplate(t));
+      chip.setOnLongClickListener(v -> {
+        new android.app.AlertDialog.Builder(this)
+            .setMessage("تحذف قالب «" + t.optString("name") + "»؟")
+            .setPositiveButton("احذف", (d, w) -> {
+              try {
+                Templates.remove(this, index);
+              } catch (Exception e) {
+                ErrorLog.record("Delete template", e);
+                Ui.toast(this, "ما قدرت أحذف القالب");
+              }
+              renderTemplates();
+            })
+            .setNegativeButton("إلغاء", null)
+            .show();
+        return true;
+      });
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+      lp.setMarginEnd(dp(8));
+      templatesRow.addView(chip, lp);
+    }
+  }
+
+  private void saveTemplate() {
+    askText("اسم القالب", "قالب " + (Templates.load(this).length() + 1), null, name -> {
+      if (name.isEmpty()) return;
+      try {
+        Templates.add(this, name, style, layers);
+        renderTemplates();
+        Ui.toast(this, "انحفظ القالب ✓");
+      } catch (Exception e) {
+        ErrorLog.record("Save template", e);
+        Ui.toast(this, "ما قدرت أحفظ القالب");
+      }
+    });
+  }
+
+  private void applyTemplate(org.json.JSONObject t) {
+    flushHistory();
+    Layer speech = captions();
+    List<Layer> next = new ArrayList<>();
+    org.json.JSONArray ls = t.optJSONArray("layers");
+    for (int i = 0; ls != null && i < ls.length(); i++) {
+      org.json.JSONObject o = ls.optJSONObject(i);
+      if (o == null) continue;
+      Layer l = Layer.fromJson(o);
+      l.id = UUID.randomUUID().toString();
+      if (l.type == Layer.CAPTIONS) {
+        // The template gives the look; the words stay this video's.
+        l.source = uri.toString();
+        l.cues = speech == null ? Collections.emptyList() : Cue.regroup(speech.cues, l.perCue);
+        if (speech != null && speech.perCue == l.perCue) l.cues = speech.cues;
+        speech = null;
+      } else if ((l.type == Layer.IMAGE || l.type == Layer.VIDEO) && !new java.io.File(l.path).exists()) continue;
+      next.add(l);
+    }
+    if (speech != null) next.add(speech);
+    layers.clear();
+    layers.addAll(next);
+    selected = null;
+    editingLayer = false;
+    org.json.JSONObject look = t.optJSONObject("look");
+    if (look != null) style.applyLook(look);
+    sliders.clear();
+    bgChips.clear();
+    tools[3] = buildLook();
+    tools[4] = buildMarkCard();
+    if (openTool == 3) {
+      panelBody.removeAllViews();
+      panelBody.addView(tools[3]);
+    }
+    pushLayers(true);
+    afterLook(true);
+    Ui.toast(this, "تطبّق القالب ✓ — «تراجع» يرجّعك");
+  }
+
+  /** Small dialog with one text field. {@code remove} adds a delete button when not null. */
+  private void askText(String title, String value, Runnable remove, java.util.function.Consumer<String> done) {
+    EditText e = new EditText(this);
+    e.setText(value);
+    e.setSelectAllOnFocus(remove == null);
+    e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+    FrameLayout box = new FrameLayout(this);
+    box.setPadding(dp(20), dp(8), dp(20), 0);
+    box.addView(e);
+    android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
+        .setTitle(title)
+        .setView(box)
+        .setPositiveButton("حفظ", (d, w) -> done.accept(e.getText().toString().trim()))
+        .setNegativeButton("إلغاء", null);
+    if (remove != null) b.setNeutralButton("احذف", (d, w) -> remove.run());
+    android.app.AlertDialog d = b.create();
+    d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    d.show();
+    e.requestFocus();
+  }
+
+  // ---------------------------------------------------------------- written speech
+
+  private static final String[] LANGUAGES = {"ar", "en", "auto"}, LANGUAGE_NAMES = {"عربي", "إنجليزي", "تلقائي"};
+  private static final int[] PER_CUE = {1, 2, 4, 6, 0};
+  private static final String[] PER_CUE_NAMES = {"كلمة", "كلمتين", "4 كلمات", "6 كلمات", "الجملة كاملة"};
+
+  private LinearLayout speechPanel;
+  private TextView speechStatus;
+  private Ui.Progress speechBar;
+  private boolean speechSettings, speechWasRunning;
+
+  private Layer captions() {
+    for (Layer l : layers) if (l.type == Layer.CAPTIONS) return l;
+    return null;
+  }
+
+  private Layer captionsOrNew() {
+    Layer l = captions();
+    if (l == null) {
+      l = Layer.captions();
+      l.source = uri.toString();
+      layers.add(l);
+    }
+    return l;
+  }
+
+  private int speechModel() {
+    return Math.min(Speech.MODELS.length - 1, getSharedPreferences("editor", 0).getInt("speechModel", 0));
+  }
+
+  private String speechLanguage() {
+    return getSharedPreferences("editor", 0).getString("speechLanguage", "ar");
+  }
+
+  private void renderSpeechPanel() {
+    if (speechPanel == null || info == null) return;
+    speechPanel.removeAllViews();
+    speechBar = null;
+    speechStatus = null;
+    if (Speech.running) {
+      speechStatus = Ui.text(this, Speech.message, 14, Ui.TEXT);
+      speechPanel.addView(speechStatus, Ui.lp(-1, -2, dp(6)));
+      speechBar = new Ui.Progress(this);
+      speechPanel.addView(speechBar, Ui.lp(-1, dp(10), dp(12)));
+      speechPanel.addView(Ui.ghost(this, "إيقاف", "close", Speech::cancel), Ui.lp(-1, dp(46), dp(14)));
+      speechPanel.addView(Ui.text(this, "خلّ التطبيق مفتوح لين يخلص.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(8)));
+      return;
+    }
+    if (Speech.error != null) {
+      TextView e = Ui.text(this, Speech.error, 13, Ui.DANGER);
+      speechPanel.addView(e, Ui.lp(-1, -2, dp(4)));
+    }
+    Layer l = captions();
+    if (l == null || l.cues.isEmpty() || speechSettings) buildSpeechStart(l != null && !l.cues.isEmpty());
+    else buildSpeechCues(l);
+  }
+
+  private void buildSpeechStart(boolean again) {
+    LinearLayout c = speechPanel;
+    if (!Speech.supported()) {
+      c.addView(Ui.text(this, "الكتابة التلقائية تحتاج معالج أحدث من اللي في هذا الجوال. تقدر تستورد ملف SRT.", 13, Ui.MUTED));
+      c.addView(Ui.ghost(this, "استورد ملف SRT", "plus", () -> pick(PICK_SRT, "*/*")), Ui.lp(-1, dp(46), dp(12)));
+      return;
+    }
+    c.addView(Ui.text(this, "يسمع الفيديو ويكتب الكلام عليه بوقته. كل شي يصير داخل جوالك.", 13, Ui.MUTED));
+    int chosen = speechModel();
+    for (int i = 0; i < Speech.MODELS.length; i++) {
+      int k = i;
+      Speech.Model m = Speech.MODELS[i];
+      boolean here = Speech.installed(this, m);
+      LinearLayout card = Ui.card(this);
+      card.setOrientation(LinearLayout.HORIZONTAL);
+      card.setGravity(Gravity.CENTER_VERTICAL);
+      card.setPadding(dp(14), dp(10), dp(10), dp(10));
+      card.setBackground(Ui.outlined(Ui.CARD, k == chosen ? Ui.ACCENT2 : Ui.STROKE, dp(18), dp(k == chosen ? 2 : 1)));
+      LinearLayout t = Ui.column(this);
+      t.addView(Ui.text(this, m.title, 14, Ui.TEXT));
+      t.addView(Ui.text(this, m.note + (here ? " · موجود ✓" : " · ينزل مرة وحدة " + m.size), 12, Ui.MUTED), Ui.lp(-1, -2, dp(2)));
+      card.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+      if (here) card.addView(Ui.iconButton(this, "trash", "احذف ملف اللغة", () ->
+          new android.app.AlertDialog.Builder(this)
+              .setMessage("تحذف ملف اللغة وتوفّر " + m.size + "؟ إذا احتجته ينزل من جديد.")
+              .setPositiveButton("احذف", (d, w) -> { Speech.delete(this, m); renderSpeechPanel(); })
+              .setNegativeButton("إلغاء", null)
+              .show()), new LinearLayout.LayoutParams(dp(36), dp(36)));
+      card.setOnClickListener(v -> {
+        getSharedPreferences("editor", 0).edit().putInt("speechModel", k).apply();
+        renderSpeechPanel();
+      });
+      Ui.pressable(card);
+      c.addView(card, Ui.lp(-1, -2, dp(8)));
+    }
+    Speech.Model m = Speech.MODELS[chosen];
+    if (!m.english()) {
+      c.addView(label("لغة الكلام"));
+      c.addView(chipRow(LANGUAGE_NAMES, Math.max(0, Arrays.asList(LANGUAGES).indexOf(speechLanguage())), k ->
+          getSharedPreferences("editor", 0).edit().putString("speechLanguage", LANGUAGES[k]).apply()));
+    }
+    List<Clip> clips = clipsToExport();
+    long total = 0;
+    for (Clip x : clips) total += x.length();
+    c.addView(Ui.primary(this, Speech.installed(this, m) ? "اكتب الكلام" : "نزّل (" + m.size + ") واكتب الكلام", "speech", () -> {
+      if (ExportService.status.running) {
+        Ui.toast(this, "انتظر لين يخلص التصدير");
+        return;
+      }
+      if (player != null) player.pause();
+      speechSettings = false;
+      Speech.start(this, uri, clips, m, speechLanguage());
+      speechWasRunning = true;
+      renderSpeechPanel();
+    }), Ui.lp(-1, dp(52), dp(14)));
+    c.addView(Ui.text(this, clips.size() > 1 ? "يكتب كلام " + clips.size() + " مقاطع · " + Ui.duration(total) : "يكتب كلام الجزء المحدد · " + Ui.duration(total), 12, Ui.MUTED), Ui.lp(-1, -2, dp(8)));
+    LinearLayout more = Ui.row(this);
+    more.addView(Ui.ghost(this, "استورد ملف SRT", "plus", () -> pick(PICK_SRT, "*/*")), new LinearLayout.LayoutParams(0, dp(44), 1));
+    if (again) {
+      LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(0, dp(44), 1);
+      bl.setMarginStart(dp(8));
+      more.addView(Ui.ghost(this, "رجوع", "back", () -> { speechSettings = false; renderSpeechPanel(); }), bl);
+    }
+    c.addView(more, Ui.lp(-1, -2, dp(12)));
+  }
+
+  private void buildSpeechCues(Layer l) {
+    LinearLayout c = speechPanel;
+    LinearLayout top = Ui.row(this);
+    top.addView(Ui.ghost(this, "الشكل والخط", "sliders", () -> select(l)), new LinearLayout.LayoutParams(0, dp(44), 1));
+    LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(0, dp(44), 1);
+    al.setMarginStart(dp(8));
+    top.addView(Ui.ghost(this, "اكتب من جديد", "reset", () -> { speechSettings = true; renderSpeechPanel(); }), al);
+    c.addView(top);
+    c.addView(label("كم كلمة تظهر مع بعض"));
+    int now = 2;
+    for (int i = 0; i < PER_CUE.length; i++) if (PER_CUE[i] == l.perCue) now = i;
+    c.addView(chipRow(PER_CUE_NAMES, now, k -> {
+      l.perCue = PER_CUE[k];
+      l.cues = Cue.regroup(l.cues, l.perCue);
+      pushLayers(true);
+      renderSpeechPanel();
+    }));
+    long from = timeline.start(), to = timeline.end();
+    int shown = 0;
+    c.addView(label("اضغط على أي سطر لتعديله"));
+    for (Cue q : l.cues) {
+      if (q.end <= from || q.start >= to) continue;
+      shown++;
+      LinearLayout row = Ui.row(this);
+      row.setPadding(dp(12), dp(6), dp(6), dp(6));
+      row.setBackground(Ui.outlined(Ui.CARD, Ui.STROKE, dp(14), dp(1)));
+      TextView t = Ui.text(this, q.text, 15, Ui.TEXT);
+      row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+      TextView time = Ui.text(this, Ui.timeFine((long) (Math.max(0, q.start - from) / style.speed)), 11, Ui.MUTED);
+      time.setPadding(dp(8), 0, dp(8), 0);
+      row.addView(time);
+      row.addView(Ui.iconButton(this, "play", "اسمعها", () -> {
+        if (player == null) return;
+        player.setSeekParameters(SeekParameters.EXACT);
+        player.seekTo(Math.max(from, q.start));
+        player.play();
+      }), new LinearLayout.LayoutParams(dp(34), dp(34)));
+      row.setOnClickListener(v -> editCue(l, q));
+      Ui.pressable(row);
+      c.addView(row, Ui.lp(-1, -2, dp(6)));
+    }
+    if (shown == 0) c.addView(Ui.text(this, "ما فيه كلام مكتوب في هذا الجزء. اضغط «اكتب من جديد» عشان أكتبه.", 13, Ui.MUTED), Ui.lp(-1, -2, dp(4)));
+    c.addView(Ui.ghost(this, "احذف الكلام كله", "trash", () -> {
+      removeLayer(l);
+      renderSpeechPanel();
+      Ui.toast(this, "انحذف الكلام — «تراجع» يرجّعه");
+    }), Ui.lp(-1, dp(44), dp(14)));
+  }
+
+  private void editCue(Layer l, Cue q) {
+    if (player != null) {
+      player.pause();
+      player.setSeekParameters(SeekParameters.EXACT);
+      player.seekTo(q.start + 1);
+    }
+    askText("عدّل الكلام", q.text, () -> swapCue(l, q, null), text -> swapCue(l, q, text.isEmpty() ? null : q.withText(text)));
+  }
+
+  private void swapCue(Layer l, Cue old, Cue fresh) {
+    List<Cue> cues = new ArrayList<>(l.cues);
+    int i = cues.indexOf(old);
+    if (i < 0) return;
+    if (fresh == null) cues.remove(i);
+    else cues.set(i, fresh);
+    l.cues = Collections.unmodifiableList(cues);
+    pushLayers(true);
+    renderSpeechPanel();
+  }
+
+  /** Double tap on the words in the preview. */
+  private void editSpokenCue() {
+    Layer l = captions();
+    if (l == null || player == null) return;
+    Cue q = Cue.near(l.cues, player.getCurrentPosition());
+    if (q != null) editCue(l, q);
+  }
+
+  /** Shows progress while the speech engine works and collects the words when it is done. */
+  private final Runnable speechPoll = new Runnable() {
+    public void run() {
+      if (isDestroyed()) return;
+      boolean busy = Speech.running;
+      if (busy && speechBar != null) {
+        speechStatus.setText(Speech.message);
+        speechBar.set(Speech.percent / 100f, Speech.percent == 0);
+      }
+      Speech.Result done = busy ? null : Speech.take(uri.toString());
+      if (done != null) writeSpeech(done);
+      if (busy != speechWasRunning) {
+        speechWasRunning = busy;
+        if (openTool == TOOL_SPEECH) renderSpeechPanel();
+        if (!busy && done == null && Speech.error != null && openTool != TOOL_SPEECH) Ui.toast(EditorActivity.this, Speech.error);
+      }
+      main.postDelayed(this, 300);
+    }
+  };
+
+  private void writeSpeech(Speech.Result done) {
+    Layer l = captionsOrNew();
+    int words = 0;
+    List<Cue> cues = l.cues;
+    for (int i = 0; i < done.clips.size(); i++) {
+      words += done.words.get(i).size();
+      cues = Cue.replace(cues, done.clips.get(i).startMs, done.clips.get(i).endMs, Cue.group(done.words.get(i), l.perCue));
+    }
+    if (words == 0) {
+      Ui.toast(this, "ما سمعت كلام واضح في هذا الجزء");
+      return;
+    }
+    l.cues = cues;
+    pushLayers(true);
+    if (openTool == TOOL_SPEECH) renderSpeechPanel();
+    Ui.toast(this, "انكتب الكلام ✓ راجعه وعدّل اللي تبي");
+  }
+
+  private void importSrt(Uri u) {
+    io.execute(() -> {
+      try (java.io.InputStream in = getContentResolver().openInputStream(u)) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[1 << 14];
+        for (int n; (n = in.read(buf)) > 0 && out.size() < 5 << 20; ) out.write(buf, 0, n);
+        List<Cue> cues = Cue.parseSrt(new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
+        main.post(() -> {
+          if (cues.isEmpty()) {
+            Ui.toast(this, "هذا الملف ما فيه ترجمة SRT");
+            return;
+          }
+          Layer l = captionsOrNew();
+          // The file's own lines are kept until another grouping is chosen.
+          l.perCue = -1;
+          l.cues = cues;
+          speechSettings = false;
+          pushLayers(true);
+          renderSpeechPanel();
+          Ui.toast(this, "انضاف " + cues.size() + " سطر ✓");
+        });
+      } catch (Exception e) {
+        ErrorLog.record("SRT import", e);
+        main.post(() -> Ui.toast(this, "ما قدرت أفتح الملف"));
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- sound: music, volumes, speed
+
+  private static final float[] SPEEDS = {.5f, .75f, 1f, 1.25f, 1.5f, 2f};
+  private ExoPlayer music;
+  private String musicLoaded = "";
+  private long musicSeekAt;
+
+  private static String speedLabel(float v) {
+    return (v == Math.round(v) ? String.valueOf(Math.round(v)) : String.valueOf(v)) + "×";
+  }
+
+  private java.io.File musicDir() {
+    java.io.File d = new java.io.File(getFilesDir(), "music");
+    d.mkdirs();
+    return d;
+  }
+
+  private View buildSound() {
+    LinearLayout c = Ui.column(this);
+    c.addView(Ui.text(this, "سرعة المقطع", 14, Ui.TEXT));
+    String[] names = new String[SPEEDS.length];
+    int now = 2;
+    for (int i = 0; i < SPEEDS.length; i++) {
+      names[i] = speedLabel(SPEEDS[i]);
+      if (SPEEDS[i] == style.speed) now = i;
+    }
+    c.addView(chipRow(names, now, k -> {
+      style.speed = SPEEDS[k];
+      applySound();
+      afterLook(true);
+    }), Ui.lp(-1, -2, dp(8)));
+    c.addView(Ui.text(this, "نبرة الصوت تبقى طبيعية. الموسيقى ما تتأثر بالسرعة.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(6)));
+
+    c.addView(Ui.slider(this, "صوت الفيديو", 0, 1, style.videoVolume, v -> v < .01f ? "مكتوم" : pct(v), (v, user) -> {
+      style.videoVolume = v < .01f ? 0 : v > .995f ? 1 : v;
+      applySound();
+      afterLook(user);
+    }), Ui.lp(-1, -2, dp(12)));
+
+    LinearLayout card = Ui.card(this);
+    boolean has = !style.music.isEmpty();
+    LinearLayout row = Ui.row(this);
+    TextView t = Ui.text(this, has ? style.musicName : "موسيقى خلفية", 14, Ui.TEXT);
+    t.setSingleLine(true);
+    t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+    row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+    if (has) {
+      ImageView del = Ui.iconButton(this, "trash", "احذف الموسيقى", () -> {
+        style.music = style.musicName = "";
+        soundChanged();
+      });
+      ((Ui.Glyph) del.getDrawable()).paint.setColor(Ui.DANGER);
+      row.addView(del, new LinearLayout.LayoutParams(dp(36), dp(36)));
+    }
+    card.addView(row);
+    if (has)
+      card.addView(Ui.slider(this, "صوت الموسيقى", 0, 1, style.musicVolume, v -> pct(v), (v, user) -> {
+        style.musicVolume = v;
+        applySound();
+        afterLook(user);
+      }), Ui.lp(-1, -2, dp(6)));
+    card.addView(Ui.ghost(this, has ? "غيّر الملف" : "اختر ملف صوتي", "music", () -> pick(PICK_MUSIC, "audio/*")), Ui.lp(-1, dp(44), dp(8)));
+    card.addView(Ui.text(this, "تتكرر لين ينتهي الشورت. تأكد إن لك حق استخدامها في يوتيوب.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(8)));
+    c.addView(card, Ui.lp(-1, -2, dp(12)));
+    return c;
+  }
+
+  private void soundChanged() {
+    applySound();
+    afterLook(true);
+    tools[TOOL_SOUND] = buildSound();
+    if (openTool == TOOL_SOUND) {
+      panelBody.removeAllViews();
+      panelBody.addView(tools[TOOL_SOUND]);
+    }
+  }
+
+  private void importMusic(Uri u) {
+    io.execute(() -> {
+      String n = displayName(u);
+      java.io.File f = new java.io.File(musicDir(), "music-" + UUID.randomUUID());
+      try (java.io.InputStream in = getContentResolver().openInputStream(u);
+          java.io.OutputStream out = new java.io.FileOutputStream(f)) {
+        byte[] buf = new byte[1 << 16];
+        for (int k; (k = in.read(buf)) > 0; ) out.write(buf, 0, k);
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+          r.setDataSource(f.getAbsolutePath());
+          if (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == null) throw new Exception("no audio track");
+        } finally {
+          r.release();
+        }
+        main.post(() -> {
+          if (isDestroyed()) return;
+          style.music = f.getAbsolutePath();
+          style.musicName = n.replaceAll("\\.[^.]+$", "");
+          soundChanged();
+        });
+      } catch (Exception e) {
+        f.delete();
+        ErrorLog.record("Music import", e);
+        main.post(() -> Ui.toast(this, "ما قدرت أفتح الملف الصوتي"));
+      }
+    });
+  }
+
+  /** Puts speed, volumes and music on the preview players. */
+  private void applySound() {
+    clock.speed = style.speed;
+    if (player != null) {
+      player.setPlaybackSpeed(style.speed);
+      player.setVolume(style.videoVolume);
+    }
+    if (!musicLoaded.equals(style.music)) {
+      musicLoaded = style.music;
+      if (music != null) music.release();
+      music = null;
+      if (!style.music.isEmpty() && new java.io.File(style.music).exists()) {
+        music = new ExoPlayer.Builder(this).build();
+        music.setMediaItem(MediaItem.fromUri(Uri.fromFile(new java.io.File(style.music))));
+        music.setRepeatMode(Player.REPEAT_MODE_ONE);
+        music.prepare();
+      }
+    }
+    if (music != null) music.setVolume(style.musicVolume);
+    if (info != null) onSelection(timeline.start(), timeline.end(), false);
+  }
+
+  /** Keeps the music at the spot it will have in the finished Short. */
+  private void syncMusic(long videoPos) {
+    if (music == null) return;
+    if (!player.isPlaying()) {
+      if (music.getPlayWhenReady()) music.pause();
+      return;
+    }
+    long length = music.getDuration();
+    if (length <= 0) return;
+    long want = (long) (Math.max(0, videoPos - timeline.start()) / style.speed) % length;
+    long off = Math.abs(music.getCurrentPosition() - want);
+    off = Math.min(off, length - off);
+    long now = SystemClock.elapsedRealtime();
+    if (!music.getPlayWhenReady() || (off > 250 && now - musicSeekAt > 800)) {
+      musicSeekAt = now;
+      music.seekTo(want);
+      music.play();
+    }
+  }
+
   // ---------------------------------------------------------------- clips tool
 
   private View buildClips() {
@@ -2586,7 +3272,7 @@ public final class EditorActivity extends Activity {
       fr.addView(chip, lp);
     }
     sheetSettings.addView(fr, Ui.lp(-1, -2, dp(8)));
-    sheetSettings.addView(Ui.text(this, "ينحفظ بالاستديو في Movies/ShortsMaker والصوت الأصلي كما هو.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(12)));
+    sheetSettings.addView(Ui.text(this, "ينحفظ بالاستديو في Movies/ShortsMaker.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(12)));
     sheetSettings.addView(Ui.primary(this, "صدّر الحين", "export", this::startExport), Ui.lp(-1, dp(54), dp(16)));
     sheet.addView(sheetSettings);
 
@@ -2623,7 +3309,7 @@ public final class EditorActivity extends Activity {
     }
     List<Clip> clips = clipsToExport();
     long total = 0;
-    for (Clip c : clips) total += c.length();
+    for (Clip c : clips) total += (long) (c.length() / style.speed);
     sheetSummary.setText(clips.size() == 1
         ? "شورت واحد · " + Ui.duration(total)
         : clips.size() + " شورتات · المجموع " + Ui.duration(total));
@@ -2654,6 +3340,11 @@ public final class EditorActivity extends Activity {
 
   private void startExport() {
     if (info == null || ExportService.status.running) return;
+    if (Speech.running) {
+      Ui.toast(this, "انتظر لين تخلص كتابة الكلام");
+      return;
+    }
+    if (music != null) music.pause();
     List<Clip> clips = clipsToExport();
     style.save(this);
     main.removeCallbacks(saveLayers);
@@ -2743,7 +3434,17 @@ public final class EditorActivity extends Activity {
     onSelection(0, len, true);
     syncEdgeCards();
     long resumeAt = restoreProject(i);
+    if (resumeAt < 0) {
+      style.resetSound();
+      style.save(this);
+      tools[TOOL_SOUND] = buildSound();
+    }
+    io.execute(() -> {
+      java.io.File[] old = musicDir().listFiles();
+      if (old != null) for (java.io.File f : old) if (!f.getAbsolutePath().equals(style.music)) f.delete();
+    });
     setupPlayer();
+    main.post(speechPoll);
     if (resumeAt >= 0) player.seekTo(resumeAt);
     loadThumbs();
     loadAudio();
@@ -2787,6 +3488,7 @@ public final class EditorActivity extends Activity {
         });
     player.prepare();
     player.seekTo(timeline.start());
+    applySound();
     main.removeCallbacks(tick);
     main.post(tick);
   }
@@ -2802,10 +3504,13 @@ public final class EditorActivity extends Activity {
       }
       timeline.setPlayhead(pos);
       clock.update(pos, player.isPlaying(), timeline.start());
+      syncMusic(pos);
+      if (selected != null && selected.type == Layer.CAPTIONS && Cue.near(selected.cues, pos) != Cue.near(selected.cues, uiRenderer.now)) selectionView.invalidate();
+      uiRenderer.now = pos;
       overview.invalidate();
       long len = timeline.end() - timeline.start();
       long in = Math.max(0, Math.min(len, pos - timeline.start()));
-      counter.setText(Ui.time(in) + " من " + Ui.time(len));
+      counter.setText(Ui.time((long) (in / style.speed)) + " من " + Ui.time((long) (len / style.speed)));
       main.postDelayed(this, 33);
     }
   };
@@ -2839,7 +3544,7 @@ public final class EditorActivity extends Activity {
 
   private void onSelection(long s, long e, boolean finished) {
     rangeText.setText(Ui.timeFine(s) + "  →  " + Ui.timeFine(e));
-    lengthPill.setText("المدة: " + Ui.duration(e - s));
+    lengthPill.setText("المدة: " + Ui.duration((long) ((e - s) / style.speed)) + (style.speed == 1 ? "" : " · " + speedLabel(style.speed)));
     if (startBox != null) {
       startBox.setText(Ui.timeFine(s));
       endBox.setText(Ui.timeFine(e));
@@ -2848,6 +3553,7 @@ public final class EditorActivity extends Activity {
     if (finished) {
       syncLengthChips();
       markDirty();
+      if (openTool == TOOL_SPEECH) renderSpeechPanel();
     }
     overview.invalidate();
   }
@@ -2986,6 +3692,7 @@ public final class EditorActivity extends Activity {
   protected void onPause() {
     super.onPause();
     if (player != null) player.pause();
+    if (music != null) music.pause();
     flushHistory();
     saveProject();
   }
@@ -3008,6 +3715,8 @@ public final class EditorActivity extends Activity {
     main.removeCallbacksAndMessages(null);
     if (player != null) player.release();
     player = null;
+    if (music != null) music.release();
+    music = null;
     io.shutdownNow();
     thumbsIo.shutdownNow();
     super.onDestroy();
