@@ -18,7 +18,8 @@ def nodes():
         if len(b)==4: o.append((x.get('text') or x.get('content-desc') or '',b))
     return o
 def tap(t,exact=True,low=False,last=False):
-    for _ in range(3):
+    t=t
+    for _ in range(8):
         f=[b for s,b in nodes() if (s==t if exact else t in s) and b[3]>b[1] and (not low or b[1]>2000)]
         if f:
             b=f[-1 if last else 0]; sh(f'input tap {(b[0]+b[2])//2} {(b[1]+b[3])//2}'); time.sleep(1.5); return True
