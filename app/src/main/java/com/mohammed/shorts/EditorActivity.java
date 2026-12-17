@@ -1521,6 +1521,7 @@ public final class EditorActivity extends Activity {
     }
   }
 
+  private boolean refreshStep;
   private final Runnable refresh = () -> {
     if (player != null && !player.isPlaying()) {
       // The player ignores a seek to where it already is, so step one millisecond and back.
@@ -1529,7 +1530,6 @@ public final class EditorActivity extends Activity {
       player.seekTo(Math.max(0, player.getCurrentPosition() + (refreshStep ? 1 : -1)));
     }
   };
-  private boolean refreshStep;
 
   /** A paused player shows no new frames; re-seek so the change is visible right away. */
   private void refreshPreview() {

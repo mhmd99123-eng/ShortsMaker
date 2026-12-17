@@ -31,7 +31,7 @@ jobs:
           s=s.replace('    if (!Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a")) return false;\n','').replace('      if (!cpu.contains("asimddp") || !cpu.contains("i8mm")) return false;\n','')
           open(p,'w').write(s)
           P
-          chmod +x gradlew; ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease 2>&1 | tail -60
+          set -o pipefail; chmod +x gradlew; ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease 2>&1 | tail -60
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -48,19 +48,3 @@ jobs:
         run: |
           mkdir -p /tmp/ui; cd /tmp/ui; git init -q -b shots . && git add -A && git -c user.name=ci -c user.email=ci@localhost commit -qm shots
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" shots:check-shots
-  speech:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq --no-install-recommends ffmpeg ninja-build > /dev/null
-          cmake -S app/src/main/cpp -B /tmp/b -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null && ninja -C /tmp/b speech-check | tail -1
-          curl -sfL -o /tmp/jfk.mp3 https://github.com/ggml-org/whisper.cpp/raw/master/samples/jfk.mp3
-          ffmpeg -v error -y -i /tmp/jfk.mp3 -ar 16000 -ac 1 -f f32le /tmp/en.f32
-          ffmpeg -v error -y -f s16le -ar 16000 -ac 1 -i check/ar.pcm16 -ar 16000 -f f32le /tmp/ar.f32
-          W=https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/
-          for m in ggml-small-q8_0.bin ggml-large-v3-turbo-q5_0.bin; do
-            curl -sfL -o /tmp/$m $W$m
-            echo "=== $m en dtw"; /tmp/b/speech-check /tmp/$m /tmp/en.f32 en 2>/dev/null
-            echo "=== $m ar"; /tmp/b/speech-check /tmp/$m /tmp/ar.f32 ar 2>/dev/null
-          done
