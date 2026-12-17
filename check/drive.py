@@ -48,12 +48,8 @@ r=subprocess.run(['adb','install','-r','app/build/outputs/apk/release/app-releas
 print(sh(f'dumpsys package {PKG} | grep versionName'))
 launch(); shot('new-same-clips')
 print('AFTER',[(c['id'],c['start'],c['end'],c['style'].get('crt'),[(l['type'],len(l.get('cues',[]))) for l in c['style']['layers']]) for c in drafts()],flush=True)
-sh('input tap 540 600'); time.sleep(1); shot('playing'); sh('input tap 540 600'); time.sleep(1)
-tool('الكلام'); shot('speech'); tap('And so my fellow'); shot('edit-cue'); tap('إلغاء')
-tool('الشكل'); shot('look'); up(1); shot('crt'); tool('الصوت'); tap('1.5×'); shot('speed')
-tap('تراجع'); shot('undo'); tap('إعادة'); shot('redo')
 tool('المقاطع'); shot('clips'); tap('عدّل',last=True); shot('second-clip')
-tool('الكلام'); up(3); shot('speech-models'); tap('مدمج · بدون إنترنت'); up(3); tap('إنجليزي'); up(3); shot('before-speech'); tap('اكتب الكلام'); t0=time.time()
+time.sleep(2); tool('الكلام'); up(1); shot('speech-models'); tap('مدمج · بدون إنترنت'); up(3); tap('إنجليزي'); up(3); shot('before-speech'); tap('اكتب الكلام'); t0=time.time()
 while time.time()-t0<240:
     time.sleep(4)
     c=[c for c in drafts() if c['id']=='B']
@@ -70,6 +66,9 @@ def export(q,btn,count,limit):
         if count==1 and sh(f'cat {D}/files/errors.log').count('Encoding failed')>0: end='FAILED'; break
     print('EXPORT',q,round(time.time()-t0),end,flush=True); shot('after-'+q); tap('تم'); time.sleep(1)
 export('720p','صدّر الكل',2,300)
-shot('back'); export('4K','صدّر الحالي',1,300)
+tool('ذكي'); tap('ابحث عن أفضل اللقطات'); time.sleep(45); shot('smart')
+tool('المقاطع'); shot('clips-after-smart'); tap('احذف',last=True); shot('clip-deleted'); tap('تراجع'); shot('clip-undeleted')
+print('COUNT',len(drafts()),flush=True)
+export('1080p','صدّر الحالي',1,200)
 sh('input keyevent KEYCODE_HOME'); time.sleep(2); sh(f'am force-stop {PKG}'); sh(f'am start -n {PKG}/.MainActivity'); time.sleep(5); shot('home')
 launch(); shot('reopened')

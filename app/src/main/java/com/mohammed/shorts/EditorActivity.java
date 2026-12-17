@@ -761,7 +761,9 @@ public final class EditorActivity extends Activity {
       if (r - l == or - ol && b - t == ob - ot) return;
       // A paused player keeps the picture it drew for the old size; draw it again once settled.
       main.removeCallbacks(refresh);
+      main.removeCallbacks(settled);
       main.postDelayed(refresh, 150);
+      main.postDelayed(settled, 700);
     });
     previewArea.setOnTouchListener(new PreviewTouch());
   }
@@ -1583,6 +1585,8 @@ public final class EditorActivity extends Activity {
   }
 
   private boolean refreshStep;
+  /** Once more after a resize, in case the first redraw was made while the panel still moved. */
+  private final Runnable settled = () -> refreshPreview();
   private final Runnable refresh = () -> {
     if (previewReady && player != null && !player.isPlaying() && !timeline.isScrubbing()) {
       // The player ignores a seek to where it already is, so step one millisecond and back.
