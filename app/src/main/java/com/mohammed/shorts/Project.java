@@ -9,6 +9,8 @@ import java.util.List;
 /** The last editing session, saved continuously so nothing is lost if the app closes. */
 final class Project {
   String uri, name;
+  /** The clip that was being edited. */
+  String draft = "";
   long durationMs, startMs, endMs, positionMs, updatedAt;
   List<Clip> queue = new ArrayList<>();
 
@@ -28,6 +30,7 @@ final class Project {
     r.endMs = p.getLong("end", 0);
     r.positionMs = p.getLong("position", 0);
     r.updatedAt = p.getLong("updated", 0);
+    r.draft = p.getString("draft", "");
     r.queue = decode(p.getString("queue", ""));
     return r;
   }
@@ -41,7 +44,7 @@ final class Project {
     return p;
   }
 
-  static void save(Context c, Uri uri, String name, long duration, long start, long end, long position, List<Clip> queue) {
+  static void save(Context c, Uri uri, String name, long duration, long start, long end, long position, List<Clip> queue, String draft) {
     prefs(c)
         .edit()
         .putString("uri", uri.toString())
@@ -52,6 +55,7 @@ final class Project {
         .putLong("position", position)
         .putLong("updated", System.currentTimeMillis())
         .putString("queue", encode(queue))
+        .putString("draft", draft)
         .apply();
   }
 

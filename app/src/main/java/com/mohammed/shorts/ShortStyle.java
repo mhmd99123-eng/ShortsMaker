@@ -2,6 +2,11 @@ package com.mohammed.shorts;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Look of the vertical frame. Fields are volatile because the preview's GL thread reads them on
@@ -37,6 +42,10 @@ final class ShortStyle {
   volatile float markX = .2f, markY = .075f;
   volatile float markOpacity = .9f;
 
+  /** Old television filter. */
+  volatile boolean crt;
+  volatile float crtCurve = .50f, crtLines = .35f;
+
   /** Playback speed of the whole part. Sound keeps its natural pitch. */
   volatile float speed = 1f;
   /** Background music copied into the app ("" = none) and how loud each sound is, 0…1. */
@@ -54,31 +63,40 @@ final class ShortStyle {
     ShortStyle s = new ShortStyle();
     s.outW = outW;
     s.outH = outH;
-    s.blur = blur;
-    s.dim = dim;
-    s.saturation = saturation;
-    s.zoom = zoom;
-    s.offsetY = offsetY;
-    s.offsetX = offsetX;
-    s.radius = radius;
-    s.shadow = shadow;
-    s.bgMode = bgMode;
-    s.bgColor = bgColor;
-    s.markOn = markOn;
-    s.markText = markText;
-    s.markSize = markSize;
-    s.markX = markX;
-    s.markY = markY;
-    s.markOpacity = markOpacity;
-    s.speed = speed;
-    s.music = music;
-    s.musicName = musicName;
-    s.musicVolume = musicVolume;
-    s.videoVolume = videoVolume;
-    s.layers = layers;
+    s.copyAppearanceFrom(this);
+    List<Layer> own = new ArrayList<>();
+    for (Layer l : layers) own.add(l.copy());
+    s.layers = Collections.unmodifiableList(own);
     s.layersVersion = layersVersion;
     s.audio = audio;
     s.clock = clock;
+    return s;
+  }
+
+  /** Everything but the layers. */
+  void copyAppearanceFrom(ShortStyle source) {
+    applyLook(source.lookJson());
+  }
+
+  JSONObject toJson() throws Exception {
+    JSONArray entries = new JSONArray();
+    for (Layer l : layers) entries.put(l.toJson());
+    return lookJson().put("layers", entries);
+  }
+
+  static ShortStyle fromJson(JSONObject o) {
+    ShortStyle s = new ShortStyle();
+    s.applyLook(o);
+    List<Layer> own = new ArrayList<>();
+    JSONArray entries = o.optJSONArray("layers");
+    for (int i = 0; entries != null && i < entries.length(); i++) {
+      JSONObject entry = entries.optJSONObject(i);
+      if (entry != null) own.add(Layer.fromJson(entry));
+    }
+    // Versions before 1.6 kept written speech beside the layers.
+    Layer old = Layer.fromOldCaptions(o.optJSONObject("captions"));
+    if (old != null) own.add(old);
+    s.layers = Collections.unmodifiableList(own);
     return s;
   }
 
@@ -119,6 +137,9 @@ final class ShortStyle {
     s.markX = p.getFloat("markX", s.markX);
     s.markY = p.getFloat("markY", s.markY);
     s.markOpacity = p.getFloat("markOpacity", s.markOpacity);
+    s.crt = p.getBoolean("crt", s.crt);
+    s.crtCurve = p.getFloat("crtCurve", s.crtCurve);
+    s.crtLines = p.getFloat("crtLines", s.crtLines);
     s.speed = p.getFloat("speed", s.speed);
     s.music = p.getString("music", s.music);
     s.musicName = p.getString("musicName", s.musicName);
@@ -146,6 +167,9 @@ final class ShortStyle {
         .putFloat("markX", markX)
         .putFloat("markY", markY)
         .putFloat("markOpacity", markOpacity)
+        .putBoolean("crt", crt)
+        .putFloat("crtCurve", crtCurve)
+        .putFloat("crtLines", crtLines)
         .putFloat("speed", speed)
         .putString("music", music)
         .putString("musicName", musicName)
@@ -164,7 +188,7 @@ final class ShortStyle {
     videoVolume = d.videoVolume;
   }
 
-  /** Everything except the layers as JSON, for undo/redo and templates. */
+  /** Everything except the layers as JSON. */
   org.json.JSONObject lookJson() {
     try {
       return new org.json.JSONObject()
@@ -172,6 +196,7 @@ final class ShortStyle {
           .put("offsetY", offsetY).put("offsetX", offsetX).put("radius", radius).put("shadow", shadow)
           .put("bgMode", bgMode).put("bgColor", bgColor).put("markOn", markOn).put("markText", markText)
           .put("markSize", markSize).put("markX", markX).put("markY", markY).put("markOpacity", markOpacity)
+          .put("crt", crt).put("crtCurve", crtCurve).put("crtLines", crtLines)
           .put("speed", speed).put("music", music).put("musicName", musicName)
           .put("musicVolume", musicVolume).put("videoVolume", videoVolume);
     } catch (org.json.JSONException e) {
@@ -196,6 +221,9 @@ final class ShortStyle {
     markX = (float) o.optDouble("markX", markX);
     markY = (float) o.optDouble("markY", markY);
     markOpacity = (float) o.optDouble("markOpacity", markOpacity);
+    crt = o.optBoolean("crt", crt);
+    crtCurve = (float) o.optDouble("crtCurve", crtCurve);
+    crtLines = (float) o.optDouble("crtLines", crtLines);
     speed = (float) o.optDouble("speed", speed);
     music = o.optString("music", music);
     musicName = o.optString("musicName", musicName);

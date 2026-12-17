@@ -179,26 +179,36 @@ final class Layer {
     return Cue.tidy(out);
   }
 
-  // Written speech is kept per video, so coming back to a video brings it back.
-
-  private static File cuesFile(Context c, String source) {
-    return new File(c.getFilesDir(), "cues-" + UUID.nameUUIDFromBytes(source.getBytes(StandardCharsets.UTF_8)) + ".json");
-  }
-
-  static List<Cue> loadCues(Context c, String source) {
-    try {
-      File f = cuesFile(c, source);
-      if (f.exists()) return cuesFrom(new JSONArray(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8)));
-    } catch (Exception e) {
-      ErrorLog.record("Load captions", e);
+  /** Written speech from versions before 1.6 ({font, size, cues}), or null when there was none. */
+  static Layer fromOldCaptions(JSONObject o) {
+    if (o == null) return null;
+    List<Cue> cues = new ArrayList<>();
+    JSONArray entries = o.optJSONArray("cues");
+    for (int i = 0; entries != null && i < entries.length(); i++) {
+      JSONArray e = entries.optJSONArray(i);
+      if (e == null || e.optLong(1) <= e.optLong(0)) continue;
+      JSONArray words = e.optJSONArray(3);
+      long[] starts = words == null ? null : new long[words.length()];
+      for (int k = 0; words != null && k < words.length(); k++) {
+        JSONArray word = words.optJSONArray(k);
+        starts[k] = word == null ? e.optLong(0) : word.optLong(0);
+      }
+      cues.add(new Cue(e.optLong(0), e.optLong(1), e.optString(2), starts));
     }
-    return java.util.Collections.emptyList();
-  }
-
-  private static void saveCues(Context c, Layer l) throws Exception {
-    File f = cuesFile(c, l.source);
-    if (l.cues.isEmpty()) f.delete();
-    else Files.write(f.toPath(), cuesJson(l.cues).toString().getBytes(StandardCharsets.UTF_8));
+    String font = o.optString("font", Fonts.DEFAULT);
+    float size = (float) o.optDouble("size", .067);
+    if (cues.isEmpty() && font.equals(Fonts.DEFAULT) && Math.abs(size - .067f) < .0005f) return null;
+    Layer l = captions();
+    l.cues = Cue.tidy(cues);
+    l.font = font;
+    l.scale = size;
+    l.y = .76f;
+    l.boxWidth = 0;
+    l.stroke = 0;
+    l.shadow = false;
+    l.bg = 2;
+    l.spoken = 0xffffdd72;
+    return l;
   }
 
   static Layer fromJson(JSONObject o) {
@@ -267,31 +277,11 @@ final class Layer {
   static void save(Context c, List<Layer> layers) {
     try {
       JSONArray a = new JSONArray();
-      for (Layer l : layers) {
-        a.put(l.toJson());
-        if (l.type == CAPTIONS && !l.source.isEmpty()) saveCues(c, l);
-      }
+      for (Layer l : layers) a.put(l.toJson());
       File tmp = new File(c.getFilesDir(), "layers.json.tmp");
       Files.write(tmp.toPath(), a.toString().getBytes(StandardCharsets.UTF_8));
       tmp.renameTo(new File(c.getFilesDir(), "layers.json"));
     } catch (Exception ignored) {
     }
-  }
-
-  /** Removes image/video files that no layer uses any more. */
-  static void cleanFiles(Context c, List<Layer> layers) {
-    File[] files = dir(c).listFiles();
-    if (files == null) return;
-    for (File f : files) {
-      boolean used = Templates.uses(c, f);
-      for (Layer l : layers) used |= f.getAbsolutePath().equals(l.path);
-      if (!used) deleteTree(f);
-    }
-  }
-
-  private static void deleteTree(File f) {
-    File[] kids = f.listFiles();
-    if (kids != null) for (File k : kids) deleteTree(k);
-    f.delete();
   }
 }

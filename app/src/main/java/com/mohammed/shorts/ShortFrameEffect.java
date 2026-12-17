@@ -88,14 +88,18 @@ final class ShortFrameEffect implements GlEffect {
           + "uniform sampler2D uMoving;\n"
           + "uniform sampler2D uAbove;\n"
           + "uniform vec4 uLayerInfo;\n" // opacity, visible, unused, unused
+          + "uniform vec3 uCrt;\n" // enabled, curvature, horizontal lines
           + "varying vec2 vUv;\n"
           + "float box(vec2 p, vec2 b, float r){\n"
           + "  vec2 q = abs(p) - b + r;\n"
           + "  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n"
           + "}\n"
           + "void main(){\n"
-          + "  vec2 px = vUv * uOut.xy;\n"
-          + "  vec3 bg = mix(texture2D(uBg, vUv).rgb, uColor.rgb, uLook.z);\n"
+          + "  vec2 screen = vUv * 2.0 - 1.0;\n"
+          + "  vec2 curved = screen * (1.0 + uCrt.x * uCrt.y * 0.20 * screen.yx * screen.yx);\n"
+          + "  vec2 screenUv = curved * 0.5 + 0.5;\n"
+          + "  vec2 px = screenUv * uOut.xy;\n"
+          + "  vec3 bg = mix(texture2D(uBg, screenUv).rgb, uColor.rgb, uLook.z);\n"
           + "  float l = dot(bg, vec3(0.299, 0.587, 0.114));\n"
           + "  bg = clamp(mix(vec3(l), bg, uLook.y), 0.0, 1.0) * (1.0 - uLook.x);\n"
           + "  vec2 halfSize = uRect.zw * 0.5;\n"
@@ -112,11 +116,17 @@ final class ShortFrameEffect implements GlEffect {
           + "      + texture2D(uTex, local + vec2(-o.x, -o.y)).rgb) * 0.25;\n"
           + "  float a = 1.0 - smoothstep(-0.75, 0.75, d);\n"
           + "  vec3 col = mix(bg, fg, a);\n"
+          + "  if (uCrt.x > 0.5) {\n"
+          + "    float border = 1.0 - smoothstep(0.97, 1.0, max(abs(curved.x), abs(curved.y)));\n"
+          + "    float line = 0.5 + 0.5 * cos(vUv.y * 1507.9645);\n"
+          + "    float vignette = 1.0 - 0.12 * dot(screen, screen);\n"
+          + "    col *= border * vignette * (1.0 - 0.36 * uCrt.z * line);\n"
+          + "  }\n"
           + "  vec2 lu = vec2(vUv.x, 1.0 - vUv.y);\n"
           + "  if (uLayerInfo.x > 0.5) { vec4 L = texture2D(uLayers, lu); col = col * (1.0 - L.a) + L.rgb; }\n"
           + "  if (uLayerInfo.y > 0.5) { vec4 L = texture2D(uMoving, lu); col = col * (1.0 - L.a) + L.rgb; }\n"
           + "  if (uLayerInfo.z > 0.5) { vec4 L = texture2D(uAbove, lu); col = col * (1.0 - L.a) + L.rgb; }\n"
-          + "  vec2 mu = (px - uMarkRect.xy) / uMarkRect.zw;\n"
+          + "  vec2 mu = (vUv * uOut.xy - uMarkRect.xy) / uMarkRect.zw;\n"
           + "  if (uMarkInfo.y > 0.5 && mu.x >= 0.0 && mu.x <= 1.0 && mu.y >= 0.0 && mu.y <= 1.0) {\n"
           + "    vec4 m = texture2D(uMark, vec2(mu.x, 1.0 - mu.y)) * uMarkInfo.x;\n"
           + "    col = col * (1.0 - m.a) + m.rgb;\n"
@@ -233,12 +243,18 @@ final class ShortFrameEffect implements GlEffect {
         int markPx = Math.round(style.markSize * outW);
         String key = text + "|" + markPx;
         if (markTex == -1 || !key.equals(markKey)) {
-          if (markTex != -1) GlUtil.deleteTexture(markTex);
+          if (markTex != -1) {
+            GlUtil.deleteTexture(markTex);
+            markTex = -1;
+          }
           android.graphics.Bitmap mb = ShortStyle.markBitmap(text, markPx);
-          markW = mb.getWidth();
-          markH = mb.getHeight();
-          markTex = GlUtil.createTexture(mb);
-          mb.recycle();
+          try {
+            markW = mb.getWidth();
+            markH = mb.getHeight();
+            markTex = GlUtil.createTexture(mb);
+          } finally {
+            mb.recycle();
+          }
           markKey = key;
         }
         float mcx = style.markX * outW, mcy = (1f - style.markY) * outH;
@@ -250,7 +266,13 @@ final class ShortFrameEffect implements GlEffect {
           LayerRenderer.Clock clock = style.clock;
           long media = clock == null ? presentationTimeUs / 1000 : clock.mediaMs(presentationTimeUs);
           long clipStart = clock == null ? 0 : clock.clipStartMs();
-          layerTex.update(layers, style.layersVersion, outW, outH, media, (long) ((media - clipStart) / style.speed), style.audio);
+          boolean animated = false;
+          for (Layer l : layers) animated |= l.animated();
+          // Moving overlays are uploaded every frame, so 4K draws them at 1440 and scales up; the
+          // video itself is always composed at the full output size.
+          int layerW = animated ? Math.min(outW, 1440) : outW;
+          int layerH = (int) ((long) outH * layerW / outW);
+          layerTex.update(layers, style.layersVersion, layerW, layerH, media, (long) ((media - clipStart) / style.speed), style.audio);
         }
 
         GlUtil.focusFramebufferUsingCurrentContext(target[0], outW, outH);
@@ -275,6 +297,7 @@ final class ShortFrameEffect implements GlEffect {
               ((color >> 16) & 255) / 255f, ((color >> 8) & 255) / 255f, (color & 255) / 255f, 1f
             });
         compose.setSamplerTexIdUniform("uMark", markTex, 2);
+        compose.setFloatsUniform("uCrt", new float[] {style.crt ? 1f : 0f, style.crtCurve, style.crtLines});
         boolean lt = layersShown && layerTex.below != -1;
         compose.setSamplerTexIdUniform("uLayers", lt ? layerTex.below : markTex, 3);
         compose.setSamplerTexIdUniform("uMoving", lt ? layerTex.moving : markTex, 4);
@@ -293,6 +316,8 @@ final class ShortFrameEffect implements GlEffect {
             });
         draw(compose);
       } catch (GlUtil.GlException e) {
+        throw new VideoFrameProcessingException(e, presentationTimeUs);
+      } catch (OutOfMemoryError e) {
         throw new VideoFrameProcessingException(e, presentationTimeUs);
       }
     }

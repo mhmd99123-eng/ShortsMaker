@@ -33,8 +33,13 @@ final class Speech {
       this.title = title;
       this.note = note;
       this.size = size;
-      this.url = url + file;
+      this.url = url == null ? null : url + file;
       this.sha = sha;
+    }
+
+    /** Nothing to download before it can listen. */
+    boolean ready(Context c) {
+      return url == null || installed(c, this);
     }
 
     boolean english() {
@@ -54,6 +59,7 @@ final class Speech {
         "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
     new Model("ggml-parakeet-tdt-0.6b-v3-q8_0.bin", "إنجليزي · Parakeet", "سريع ودقيق للإنجليزي، وما يفهم العربي", "669 MB", PARAKEET,
         "4d64e9e96c2792186d072fde0034df0ad670cf680a2f53069052ead827fd600e"),
+    new Model("ggml-tiny-q5_1.bin", "مدمج · بدون إنترنت", "مسودة سريعة، وأخطاؤه كثيرة بالعربي", "32 MB", null, null),
   };
 
   /** What the editor shows. Written by the worker, polled by the UI. */
@@ -65,11 +71,14 @@ final class Speech {
   static final class Result {
     final String uri;
     final List<Clip> clips;
+    /** The draft each clip came from. */
+    final List<String> ids;
     final List<List<Cue.Word>> words;
 
-    Result(String uri, List<Clip> clips, List<List<Cue.Word>> words) {
+    Result(String uri, List<Clip> clips, List<String> ids, List<List<Cue.Word>> words) {
       this.uri = uri;
       this.clips = clips;
+      this.ids = ids;
       this.words = words;
     }
   }
@@ -122,7 +131,7 @@ final class Speech {
     if (Boolean.TRUE.equals(ready)) nativeCancel(true);
   }
 
-  static synchronized void start(Context context, Uri uri, List<Clip> clips, Model m, String language) {
+  static synchronized void start(Context context, Uri uri, List<Clip> clips, List<String> ids, Model m, String language) {
     if (running || !supported()) return;
     Context c = context.getApplicationContext();
     running = true;
@@ -135,7 +144,10 @@ final class Speech {
     Thread t = new Thread(() -> {
       try {
         File model = new File(dir(c), m.file);
-        if (!model.exists()) download(c, m, model);
+        if (!model.exists()) {
+          if (m.url == null) unpack(c, m, model);
+          else download(c, m, model);
+        }
         List<List<Cue.Word>> all = new ArrayList<>();
         for (int i = 0; i < clips.size(); i++) {
           stopIfCancelled();
@@ -162,7 +174,7 @@ final class Speech {
           all.add(words);
         }
         synchronized (Speech.class) {
-          result = new Result(uri.toString(), clips, all);
+          result = new Result(uri.toString(), clips, ids, all);
         }
         percent = 100;
       } catch (InterruptedException e) {
@@ -195,6 +207,19 @@ final class Speech {
   }
 
   // ---------------------------------------------------------------- model download
+
+  private static void unpack(Context c, Model m, File target) throws Exception {
+    File part = new File(dir(c), m.file + ".part");
+    try (InputStream in = c.getAssets().open(m.file); OutputStream out = new FileOutputStream(part)) {
+      byte[] buf = new byte[1 << 17];
+      for (int n; (n = in.read(buf)) > 0; ) {
+        stopIfCancelled();
+        out.write(buf, 0, n);
+      }
+    }
+    if (!part.renameTo(target)) throw new Problem("ما قدرت أحفظ ملف اللغة.");
+    new File(c.getFilesDir(), m.file).delete(); // where versions before 1.6 kept it
+  }
 
   private static void download(Context c, Model m, File target) throws Exception {
     File part = new File(dir(c), m.file + ".part");

@@ -4,6 +4,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
@@ -24,6 +25,7 @@ import androidx.media3.exoplayer.SeekParameters;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -41,6 +43,7 @@ public final class EditorActivity extends Activity {
   private static final int[] TOOL_ORDER = {0, 1, TOOL_SPEECH, 2, TOOL_SOUND, 3, 4, 5};
   private static final float PANEL_MINI = .26f, PANEL_MID = .40f, PANEL_MAX = .60f;
   private static final float TRIM_PANEL_HEIGHT = .30f;
+  private static final int[] EXPORT_WIDTHS = {720, 1080, 1440, ExportService.UHD_WIDTH};
 
   private final Handler main = new Handler(Looper.getMainLooper());
   private final ExecutorService io = Executors.newFixedThreadPool(2);
@@ -53,6 +56,7 @@ public final class EditorActivity extends Activity {
   private ShortStyle style;
   private ExoPlayer player;
   private boolean effectsOn = true;
+  private boolean previewReady;
 
   // layout
   private FrameLayout root;
@@ -60,6 +64,8 @@ public final class EditorActivity extends Activity {
   private LinearLayout timelineRows;
   private FrameLayout previewArea, previewBox;
   private TextureView texture;
+  private TextView previewMessage;
+  private long previewResumeMs;
   private ImageView playIcon;
   private TextView counter, rangeText, lengthPill;
   private TimelineView timeline;
@@ -73,7 +79,7 @@ public final class EditorActivity extends Activity {
   private ValueAnimator panelAnim, timelineAnim;
   private int panelHeight;
   private boolean fullscreen, panelReducedForPreview;
-  private View[] tools = new View[8];
+  private View[] tools = new View[TOOL_NAMES.length];
 
   // trim panel
   private final List<TextView> lengthChips = new ArrayList<>();
@@ -94,7 +100,8 @@ public final class EditorActivity extends Activity {
   private List<Clip> suggestions = new ArrayList<>();
 
   // queue
-  private final List<Clip> queue = new ArrayList<>();
+  private final List<ClipDraft> queue = new ArrayList<>();
+  private ClipDraft activeDraft;
   private LinearLayout queueList;
   private TextView queueTitle, exportButtonTop;
 
@@ -102,13 +109,14 @@ public final class EditorActivity extends Activity {
   private final Map<String, LinearLayout> sliders = new HashMap<>();
   private final List<TextView> bgChips = new ArrayList<>();
   private LinearLayout swatches, markControls, markRemoved;
+  private TextView crtChip;
 
   // export
   private int quality = 1;
   private boolean cap30 = false;
   private View scrim;
   private LinearLayout sheet, sheetSettings, sheetProgress;
-  private TextView sheetSummary, sheetText, sheetAction, sheetCancel;
+  private TextView sheetSummary, sheetFormat, sheetText, sheetAction, sheetCancel, sheetAll;
   private Ui.Progress sheetBar;
 
   @Override
@@ -128,6 +136,7 @@ public final class EditorActivity extends Activity {
     SharedPreferences p = getSharedPreferences("editor", 0);
     clipLen = p.getLong("clipLen", 60_000);
     quality = p.getInt("quality", 1);
+    if (quality < 0 || quality >= EXPORT_WIDTHS.length) quality = 1;
     cap30 = p.getBoolean("cap30", false);
     buildUi();
     io.execute(
@@ -135,11 +144,13 @@ public final class EditorActivity extends Activity {
           try {
             Clip.Info i = Clip.Info.read(this, uri);
             String n = displayName(uri);
-            main.post(() -> ready(i, n));
+            List<ClipDraft> drafts = ClipDraft.load(this, uri, i.durationMs);
+            main.post(() -> ready(i, n, drafts));
           } catch (Exception e) {
             ErrorLog.record("Open video", e);
             main.post(
                 () -> {
+                  if (isFinishing() || isDestroyed()) return;
                   Ui.toast(this, e.getMessage() == null ? "ما قدرت أفتح الفيديو" : e.getMessage());
                   finish();
                 });
@@ -218,12 +229,17 @@ public final class EditorActivity extends Activity {
     previewBox.setClipToOutline(true);
     texture = new TextureView(this);
     previewBox.addView(texture, new FrameLayout.LayoutParams(-1, -1));
+    previewMessage = Ui.text(this, "جارٍ فتح الفيديو…", 13, Ui.MUTED);
+    previewMessage.setGravity(Gravity.CENTER);
+    previewMessage.setPadding(dp(12), 0, dp(12), 0);
+    previewBox.addView(previewMessage, new FrameLayout.LayoutParams(-1, -1));
     safeZone = buildSafeZone();
     previewBox.addView(safeZone, new FrameLayout.LayoutParams(-1, -1));
     playIcon = new ImageView(this);
     playIcon.setImageDrawable(new Ui.Glyph("play", 0xffffffff));
     playIcon.setPadding(dp(16), dp(16), dp(16), dp(16));
     playIcon.setBackground(Ui.shape(0x66000000, dp(32)));
+    playIcon.setVisibility(View.INVISIBLE);
     previewBox.addView(playIcon, new FrameLayout.LayoutParams(dp(62), dp(62), Gravity.CENTER));
     counter = Ui.text(this, "", 12, 0xffffffff);
     counter.setPadding(dp(10), dp(4), dp(10), dp(4));
@@ -262,11 +278,15 @@ public final class EditorActivity extends Activity {
           }
 
           public void seek(long ms, boolean finished) {
-            if (player == null) return;
-            player.setSeekParameters(finished ? SeekParameters.EXACT : SeekParameters.CLOSEST_SYNC);
-            player.seekTo(ms);
-            clock.seek(ms);
-            timeline.setPlayhead(ms);
+            if (player != null) {
+              if (player.getPlayWhenReady()) player.pause();
+              player.setSeekParameters(finished ? SeekParameters.EXACT : SeekParameters.CLOSEST_SYNC);
+              player.seekTo(Math.min(ms, timeline.duration() - 1));
+            } else {
+              previewResumeMs = ms;
+            }
+            clock.update(ms, false, timeline.start());
+            updateTimelinePosition(ms);
           }
 
           public void handleTouched(int h, boolean released) {
@@ -277,15 +297,6 @@ public final class EditorActivity extends Activity {
             requestDetailThumbs();
           }
         });
-    overview.setJump(
-        (ms, finished) -> {
-          timeline.centerOn(ms);
-          if (player != null) {
-            player.setSeekParameters(finished ? SeekParameters.EXACT : SeekParameters.CLOSEST_SYNC);
-            player.seekTo(ms);
-          }
-        });
-
     // Sliding tool panel
     panel = Ui.column(this);
     panel.setBackground(Ui.outlined(Ui.SURFACE, Ui.STROKE, dp(24), dp(1)));
@@ -383,6 +394,7 @@ public final class EditorActivity extends Activity {
     panelReducedForPreview = false;
     panelTitle.setText(i == 1 ? "✨ أفضل اللقطات" : i == 2 ? "إضافة" : i == 4 ? "اسم القناة" : i == TOOL_SPEECH ? "الكلام المكتوب" : i == TOOL_SOUND ? "الصوت والموسيقى" : TOOL_NAMES[i]);
     if (i == 2) renderLayersPanel();
+    if (i == 5) renderQueue();
     if (i == TOOL_SPEECH) renderSpeechPanel();
     panelBody.removeAllViews();
     View v = tools[i];
@@ -392,7 +404,7 @@ public final class EditorActivity extends Activity {
     v.setTranslationY(dp(14));
     v.animate().alpha(1f).translationY(0).setDuration(280).setInterpolator(Ui.EASE).start();
     for (int k = 0; k < toolButtons.size(); k++) styleTool(k, k == i);
-    panelHeight = panelPixels(i == 0 ? TRIM_PANEL_HEIGHT : i == 1 || i == TOOL_SPEECH || i == TOOL_SOUND ? PANEL_MID : PANEL_MINI);
+    panelHeight = panelPixels(i == 0 ? TRIM_PANEL_HEIGHT : i == 1 || i == 5 || i == TOOL_SPEECH || i == TOOL_SOUND ? PANEL_MID : PANEL_MINI);
     animatePanel(panelHeight, wasOpen ? 220 : 380);
     updateTimelineRows(true);
     hideBubble();
@@ -1004,10 +1016,7 @@ public final class EditorActivity extends Activity {
       if (moved && layer != null) {
         pushLayers(true);
         if (openTool == 2 && editingLayer) renderLayersPanel();
-      } else if (moved && mark) {
-        style.save(EditorActivity.this);
-        markDirty();
-      }
+      } else if (moved && mark) afterLook(true);
     }
   }
 
@@ -1211,9 +1220,13 @@ public final class EditorActivity extends Activity {
   }
 
   private void analyse() {
-    if (info == null) return;
+    if (info == null || ExportService.status.isBusy()) return;
     if (analysing) {
-      cancelAnalysis = true;
+      if (audioLoadFinished) cancelAnalysis = true;
+      else {
+        if (!hasWaveLayer()) cancelAudioLoad();
+        finishAnalysis("توقف البحث");
+      }
       return;
     }
     if (signal != null) {
@@ -1226,18 +1239,33 @@ public final class EditorActivity extends Activity {
     analyseBar.setVisibility(View.VISIBLE);
     analyseText.setVisibility(View.VISIBLE);
     analyseBar.set(0, false);
-    analyseText.setText("أسمع الفيديو وأشوفه… 0٪");
+    if (audioLoadFinished) {
+      analyseVideo();
+    } else {
+      analyseBar.set(0, true);
+      analyseText.setText("جارٍ قراءة صوت الفيديو…");
+      loadAudio();
+    }
+  }
+
+  private void analyseVideo() {
+    if (ExportService.status.isBusy()) {
+      finishAnalysis("اكتمل تجهيز الصوت. تقدر تكمل البحث بعد التصدير.");
+      return;
+    }
+    analyseBar.set(0, false);
+    analyseText.setText("جارٍ تحليل اللقطات… 0٪");
     long started = SystemClock.elapsedRealtime();
+    AudioData prepared = audio;
     io.execute(
         () -> {
           try {
-            AudioData audio = awaitAudio();
             Highlights.Signal s =
                 Highlights.analyze(
                     this,
                     uri,
                     info.durationMs,
-                    audio,
+                    prepared,
                     new Highlights.Listener() {
                       long lastPost;
 
@@ -1247,7 +1275,7 @@ public final class EditorActivity extends Activity {
                         lastPost = now;
                         main.post(
                             () -> {
-                              if (!analysing) return;
+                              if (!analysing || isDestroyed() || isFinishing()) return;
                               analyseBar.set(f, false);
                               String left = "";
                               long el = now - started;
@@ -1255,7 +1283,7 @@ public final class EditorActivity extends Activity {
                                 long sec = (long) (el * (1 - f) / f / 1000);
                                 left = sec < 60 ? " · باقي " + Math.max(1, sec) + " ث" : " · باقي " + (sec / 60 + 1) + " د";
                               }
-                              analyseText.setText("أسمع الفيديو وأشوفه… " + Math.round(f * 100) + "٪" + left);
+                              analyseText.setText("جارٍ تحليل اللقطات… " + Math.round(f * 100) + "٪" + left);
                             });
                       }
 
@@ -1265,10 +1293,15 @@ public final class EditorActivity extends Activity {
                     });
             main.post(
                 () -> {
+                  if (isDestroyed() || isFinishing()) return;
+                  if (cancelAnalysis) {
+                    finishAnalysis("توقف البحث");
+                    return;
+                  }
                   analysing = false;
                   signal = s;
                   analyseBar.setVisibility(View.GONE);
-                  analyseText.setText(s.hasAudio ? "تم ✓ — هذي أقوى المقاطع" : "تم ✓ — الفيديو بدون صوت، اعتمدت على الصورة");
+                  analyseText.setText(s.hasAudio ? "تم ✓ — هذي أقوى المقاطع" : "تم ✓ — اعتمدت على الصورة");
                   analyseButton.setText("حدّث الاقتراحات");
                   timeline.setHeat(Highlights.normalise(Highlights.interest(s), 5, 98));
                   repick();
@@ -1277,13 +1310,18 @@ public final class EditorActivity extends Activity {
             ErrorLog.record("Smart search", e);
             main.post(
                 () -> {
-                  analysing = false;
-                  analyseBar.setVisibility(View.GONE);
-                  analyseButton.setText("ابحث عن أفضل اللقطات");
-                  analyseText.setText(cancelAnalysis ? "توقف البحث" : "ما قدرت أحلل الفيديو: " + e.getMessage());
+                  if (isDestroyed() || isFinishing()) return;
+                  finishAnalysis(cancelAnalysis ? "توقف البحث" : "ما قدرت أحلل الفيديو: " + e.getMessage());
                 });
           }
         });
+  }
+
+  private void finishAnalysis(String message) {
+    analysing = false;
+    analyseBar.setVisibility(View.GONE);
+    analyseButton.setText("ابحث عن أفضل اللقطات");
+    analyseText.setText(message);
   }
 
   private void repick() {
@@ -1292,22 +1330,26 @@ public final class EditorActivity extends Activity {
     timeline.setSuggestions(suggestions);
     results.removeAllViews();
     if (suggestions.isEmpty()) return;
+    ShortStyle template = ClipDraft.snapshot(style);
+    for (Layer l : template.layers) if (l.type == Layer.CAPTIONS) l.cues = Collections.emptyList();
     LinearLayout head = Ui.row(this);
-    head.addView(Ui.title(this, "الاقتراحات · " + Ui.duration(clipLen), 15), new LinearLayout.LayoutParams(0, -2, 1));
-    head.addView(Ui.ghost(this, "أضف الكل", "plus", () -> {
-      for (Clip c : suggestions) addToQueue(c, false);
-      Ui.toast(this, "انضافت للمقاطع ✓");
-    }));
+    head.addView(Ui.title(this, "المقاطع الذكية · " + suggestions.size(), 15),
+        new LinearLayout.LayoutParams(0, -2, 1));
+    head.addView(Ui.ghost(this, "عرض المقاطع", "stack", () -> openTool(5)));
     results.addView(head);
     for (int i = 0; i < suggestions.size(); i++) {
-      View card = suggestionCard(i, suggestions.get(i));
+      ClipDraft draft = ensureDraft(suggestions.get(i), template);
+      View card = suggestionCard(i, draft);
       results.addView(card, Ui.lp(-1, -2, dp(10)));
       Ui.enter(card, i);
     }
-    applyClip(suggestions.get(0));
+    if (activeDraft == null) editDraft(ensureDraft(suggestions.get(0), template), false);
+    renderQueue();
+    scheduleDraftSave();
   }
 
-  private View suggestionCard(int index, Clip c) {
+  private View suggestionCard(int index, ClipDraft draft) {
+    Clip c = draft.clip;
     LinearLayout card = Ui.card(this);
     card.setOrientation(LinearLayout.HORIZONTAL);
     card.setGravity(Gravity.CENTER_VERTICAL);
@@ -1333,8 +1375,9 @@ public final class EditorActivity extends Activity {
     texts.addView(strength, Ui.lp(-1, dp(5), dp(6)));
     strength.post(() -> strength.set(Math.max(.08f, c.score), false));
     card.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
-    card.addView(Ui.iconButton(this, "plus", "أضف للتصدير", () -> addToQueue(c, true)), new LinearLayout.LayoutParams(dp(40), dp(40)));
-    card.setOnClickListener(v -> { applyClip(c); playSelection(); });
+    card.addView(Ui.ghost(this, "عدّل", null, () -> editDraft(draft, true)),
+        new LinearLayout.LayoutParams(-2, dp(44)));
+    card.setOnClickListener(v -> editDraft(draft, true));
     Ui.pressable(card);
     return card;
   }
@@ -1401,6 +1444,23 @@ public final class EditorActivity extends Activity {
     }
     hs.addView(presets);
     c.addView(hs, Ui.lp(-1, -2, dp(6)));
+
+    LinearLayout filter = Ui.card(this);
+    LinearLayout filterHead = Ui.row(this);
+    filterHead.addView(Ui.title(this, "الفلاتر", 15), new LinearLayout.LayoutParams(0, -2, 1));
+    crtChip = Ui.chip(this, "تلفزيون قديم · CRT", () -> {
+      style.crt = !style.crt;
+      Ui.select(crtChip, style.crt);
+      afterLook(true);
+    });
+    Ui.select(crtChip, style.crt);
+    filterHead.addView(crtChip);
+    filter.addView(filterHead);
+    filter.addView(slider("crtCurve", "الانحناء", 0, 1, style.crtCurve,
+        EditorActivity::pct, v -> style.crtCurve = v));
+    filter.addView(slider("crtLines", "قوة الخطوط", 0, 1, style.crtLines,
+        EditorActivity::pct, v -> style.crtLines = v));
+    c.addView(filter, Ui.lp(-1, -2, dp(12)));
 
     LinearLayout bg = Ui.card(this);
     LinearLayout modes = Ui.row(this);
@@ -1516,14 +1576,15 @@ public final class EditorActivity extends Activity {
   private void afterLook(boolean save) {
     refreshPreview();
     if (save) {
-      style.save(this);
+      if (activeDraft == null) style.save(this);
+      scheduleDraftSave();
       markDirty();
     }
   }
 
   private boolean refreshStep;
   private final Runnable refresh = () -> {
-    if (player != null && !player.isPlaying()) {
+    if (previewReady && player != null && !player.isPlaying() && !timeline.isScrubbing()) {
       // The player ignores a seek to where it already is, so step one millisecond and back.
       refreshStep = !refreshStep;
       player.setSeekParameters(SeekParameters.EXACT);
@@ -1625,27 +1686,27 @@ public final class EditorActivity extends Activity {
   private LinearLayout layersPanel;
   private EditText layerText;
   private TextView videoProgress;
-  private volatile AudioData audio;
-  private final java.util.concurrent.CountDownLatch audioReady = new java.util.concurrent.CountDownLatch(1);
+  private AudioData audio;
+  private boolean audioLoadFinished;
+  private Future<?> audioJob;
+  private int audioJobGeneration;
+  private TextView waveAudioStatus;
 
   private void loadLayers() {
     layers.clear();
     layers.addAll(Layer.load(this));
-    String source = uri.toString();
+    // Words belong to the video they were heard in; their look carries over to the next one.
     for (Layer l : layers)
-      if (l.type == Layer.CAPTIONS && !source.equals(l.source)) {
-        l.source = source;
-        l.cues = Layer.loadCues(this, source);
+      if (l.type == Layer.CAPTIONS && !uri.toString().equals(l.source)) {
+        l.source = uri.toString();
+        l.cues = Collections.emptyList();
       }
     pushLayers(false);
   }
 
   private final Runnable saveLayers = () -> {
-    List<Layer> copy = new ArrayList<>(layers);
-    io.execute(() -> {
-      Layer.save(this, copy);
-      Layer.cleanFiles(this, copy);
-    });
+    if (activeDraft == null) Layer.save(this, style.copy().layers);
+    persistDrafts();
   };
 
   /** Hands the current layers to the GL renderer and refreshes the preview. */
@@ -1654,6 +1715,7 @@ public final class EditorActivity extends Activity {
     style.layersVersion++;
     if (selectionView != null) selectionView.invalidate();
     refreshPreview();
+    if (previewReady) loadAudioForWaves();
     if (save) {
       markDirty();
       main.removeCallbacks(saveLayers);
@@ -1661,25 +1723,57 @@ public final class EditorActivity extends Activity {
     }
   }
 
+  private void loadAudioForWaves() {
+    if (hasWaveLayer()) loadAudio();
+  }
+
+  private boolean hasWaveLayer() {
+    return layers.stream().anyMatch(layer -> layer.type == Layer.WAVE);
+  }
+
   private void loadAudio() {
-    io.execute(() -> {
+    if (audioJob != null || audioLoadFinished) return;
+    int generation = ++audioJobGeneration;
+    long duration = info.durationMs;
+    audioJob = io.submit(() -> {
+      AudioData decoded = null;
       try {
-        audio = AudioData.load(this, uri, info.durationMs, new Highlights.Listener() {
+        decoded = AudioData.load(this, uri, duration, new Highlights.Listener() {
           public void progress(float f) {}
-          public boolean cancelled() { return isDestroyed(); }
+          public boolean cancelled() { return Thread.currentThread().isInterrupted(); }
         });
-        style.audio = audio;
-        main.post(this::refreshPreview);
-      } catch (Exception ignored) {
-      } finally {
-        audioReady.countDown();
+      } catch (Exception | OutOfMemoryError e) {
+        if (!Thread.currentThread().isInterrupted()) {
+          android.util.Log.w("ShortsMaker", "Unable to read source audio", e);
+        }
       }
+      AudioData prepared = decoded;
+      main.post(() -> {
+        if (generation != audioJobGeneration || isDestroyed() || isFinishing()) return;
+        audio = prepared;
+        style.audio = prepared;
+        audioJob = null;
+        audioLoadFinished = true;
+        updateWaveAudioStatus();
+        refreshPreview();
+        if (analysing) analyseVideo();
+      });
     });
   }
 
-  private AudioData awaitAudio() throws InterruptedException {
-    audioReady.await();
-    return audio;
+  private void cancelAudioLoad() {
+    if (audioJob == null) return;
+    audioJobGeneration++;
+    audioJob.cancel(true);
+    audioJob = null;
+  }
+
+  private void updateWaveAudioStatus() {
+    if (waveAudioStatus == null) return;
+    waveAudioStatus.setVisibility(audio != null && audio.hasAudio ? View.GONE : View.VISIBLE);
+    waveAudioStatus.setText(!audioLoadFinished ? "جارٍ قراءة صوت الفيديو…"
+        : audio == null ? "تعذّر قراءة صوت الفيديو."
+        : "الفيديو ما فيه صوت، فالموجة بتكون ساكنة.");
   }
 
   private void select(Layer l) {
@@ -1706,6 +1800,7 @@ public final class EditorActivity extends Activity {
     if (layersPanel == null) return;
     layersPanel.removeAllViews();
     layerText = null;
+    waveAudioStatus = null;
     if (editingLayer && selected != null && layers.contains(selected)) {
       layersPanel.addView(buildLayerEditor(selected));
       return;
@@ -2131,8 +2226,9 @@ public final class EditorActivity extends Activity {
     c.addView(layerSlider("عدد الأعمدة", 8, 64, l.bars, v -> String.valueOf(Math.round(v)), v -> l.bars = Math.round(v)));
     c.addView(layerSlider("الحساسية", .3f, 2.5f, l.sensitivity, v -> Math.round(v * 100) + "٪", v -> l.sensitivity = v));
     buildSizeSliders(c, l);
-    if (audio == null || !audio.hasAudio)
-      c.addView(Ui.text(this, audio == null ? "جارٍ قراءة صوت الفيديو…" : "الفيديو ما فيه صوت، فالموجة بتكون ساكنة.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(6)));
+    waveAudioStatus = Ui.text(this, "", 12, Ui.MUTED);
+    c.addView(waveAudioStatus, Ui.lp(-1, -2, dp(6)));
+    updateWaveAudioStatus();
   }
 
   // ---------------------------------------------------------------- pickers
@@ -2328,16 +2424,16 @@ public final class EditorActivity extends Activity {
 
   private String snapshot() {
     try {
-      org.json.JSONArray a = new org.json.JSONArray();
-      for (Layer l : layers) a.put(l.toJson());
+      saveActiveDraft();
       return new org.json.JSONObject()
-          .put("layers", a)
-          .put("look", style.lookJson())
+          .put("drafts", ClipDraft.toJson(queue))
+          .put("active", activeDraft == null ? "" : activeDraft.id)
+          .put("style", style.toJson())
           .put("s", timeline.start())
           .put("e", timeline.end())
-          .put("queue", Project.encode(queue))
           .toString();
     } catch (Exception e) {
+      ErrorLog.record("Undo snapshot", e);
       return "";
     }
   }
@@ -2390,34 +2486,18 @@ public final class EditorActivity extends Activity {
     try {
       restoring = true;
       org.json.JSONObject o = new org.json.JSONObject(snap);
-      String keep = selected == null ? null : selected.id;
-      layers.clear();
-      org.json.JSONArray a = o.getJSONArray("layers");
-      for (int i = 0; i < a.length(); i++) layers.add(Layer.fromJson(a.getJSONObject(i)));
-      selected = null;
-      for (Layer l : layers) if (l.id.equals(keep)) selected = l;
-      if (selected == null) editingLayer = false;
-      style.applyLook(o.getJSONObject("look"));
-      style.save(this);
-      long s = o.getLong("s"), e = o.getLong("e");
-      timeline.setSelection(s, e);
-      onSelection(timeline.start(), timeline.end(), true);
+      List<ClipDraft> drafts = ClipDraft.fromJson(o.getJSONArray("drafts"), info.durationMs);
       queue.clear();
-      queue.addAll(Project.decode(o.optString("queue", "")));
+      queue.addAll(drafts);
+      activeDraft = draftById(o.getString("active"));
+      String keep = selected == null ? null : selected.id;
+      showStyle(ShortStyle.fromJson(o.getJSONObject("style")));
+      for (Layer l : layers) if (l.id.equals(keep)) selected = l;
+      if (activeDraft == null) style.save(this);
+      timeline.setSelection(o.getLong("s"), o.getLong("e"));
+      onSelection(timeline.start(), timeline.end(), true);
       renderQueue();
-      sliders.clear();
-      bgChips.clear();
-      tools[3] = buildLook();
-      tools[4] = buildMarkCard();
-      tools[TOOL_SOUND] = buildSound();
-      applySound();
-      if (openTool == 3 || openTool == 4 || openTool == TOOL_SOUND) {
-        panelBody.removeAllViews();
-        panelBody.addView(tools[openTool]);
-      }
-      if (openTool == 2) renderLayersPanel();
-      if (openTool == TOOL_SPEECH) renderSpeechPanel();
-      pushLayers(false);
+      refreshTools();
       main.removeCallbacks(saveLayers);
       main.postDelayed(saveLayers, 200);
     } catch (Exception e) {
@@ -2427,6 +2507,42 @@ public final class EditorActivity extends Activity {
       updateUndoButtons();
       saveProject();
     }
+  }
+
+  private ClipDraft draftById(String id) {
+    for (ClipDraft d : queue) if (d.id.equals(id)) return d;
+    return null;
+  }
+
+  /** Puts a saved look and its layers on the preview. */
+  private void showStyle(ShortStyle source) {
+    style.copyAppearanceFrom(source);
+    layers.clear();
+    for (Layer l : source.layers) {
+      Layer own = l.copy();
+      if (own.type == Layer.CAPTIONS) own.source = uri.toString();
+      layers.add(own);
+    }
+    selected = null;
+    editingLayer = false;
+    stickerMode = false;
+    applySound();
+    pushLayers(false);
+  }
+
+  /** Rebuilds the panels that show values of the current Short. */
+  private void refreshTools() {
+    sliders.clear();
+    bgChips.clear();
+    tools[3] = buildLook();
+    tools[4] = buildMarkCard();
+    tools[TOOL_SOUND] = buildSound();
+    if (openTool == 3 || openTool == 4 || openTool == TOOL_SOUND) {
+      panelBody.removeAllViews();
+      panelBody.addView(tools[openTool]);
+    }
+    if (openTool == 2) renderLayersPanel();
+    if (openTool == TOOL_SPEECH) renderSpeechPanel();
   }
 
   private void updateUndoButtons() {
@@ -2440,22 +2556,53 @@ public final class EditorActivity extends Activity {
 
   private void saveProject() {
     if (info == null || uri == null) return;
-    long pos = player == null ? timeline.start() : player.getCurrentPosition();
-    Project.save(this, uri, name, info.durationMs, timeline.start(), timeline.end(), pos, queue);
+    long pos = player == null ? previewResumeMs : player.getCurrentPosition();
+    List<Clip> clips = new ArrayList<>();
+    for (ClipDraft d : queue) clips.add(d.clip);
+    Project.save(this, uri, name, info.durationMs, timeline.start(), timeline.end(), pos, clips,
+        activeDraft == null ? "" : activeDraft.id);
   }
 
-  /** Puts back the saved selection and export list for this video, if any. */
+  /** Puts back the saved clips and selection of this video. Returns where the preview starts. */
   private long restoreProject(Clip.Info i) {
     Project p = Project.forVideo(this, uri, i.durationMs);
-    if (p == null) return -1;
-    timeline.setSelection(p.startMs, Math.min(i.durationMs, p.endMs));
-    timeline.focusSelection();
-    onSelection(timeline.start(), timeline.end(), true);
-    queue.clear();
-    for (Clip c : p.queue) if (c.endMs <= i.durationMs + 500) queue.add(c);
-    renderQueue();
+    if (p != null && queue.isEmpty())
+      for (Clip c : p.queue) if (c.endMs <= i.durationMs) ensureDraft(c, style);
+    if (!queue.isEmpty()) {
+      ClipDraft last = p == null ? null : draftById(p.draft);
+      editDraft(last == null ? queue.get(0) : last, false);
+    } else if (p != null) {
+      timeline.setSelection(p.startMs, Math.min(i.durationMs, p.endMs));
+      timeline.focusSelection();
+      onSelection(timeline.start(), timeline.end(), true);
+    } else {
+      style.resetSound();
+      style.save(this);
+      tools[TOOL_SOUND] = buildSound();
+      return timeline.start();
+    }
     Ui.toast(this, "رجّعتك لآخر تعديل ✓");
-    return Math.max(timeline.start(), Math.min(timeline.end(), p.positionMs));
+    return p == null ? timeline.start() : Math.max(timeline.start(), Math.min(timeline.end() - 1, p.positionMs));
+  }
+
+  /** Removes pictures, videos and music that nothing uses any more. */
+  private void cleanUnusedFiles() {
+    long day = 24 * 3600_000L;
+    String live = getSharedPreferences("style", 0).getString("music", "");
+    for (Layer l : Layer.load(this)) live += "|" + l.path;
+    for (java.io.File d : new java.io.File[] {Layer.dir(this), musicDir()}) {
+      java.io.File[] files = d.listFiles();
+      if (files == null) continue;
+      for (java.io.File f : files)
+        if (System.currentTimeMillis() - f.lastModified() > day && !live.contains(f.getName())
+            && !Templates.uses(this, f) && !ClipDraft.uses(this, f)) deleteTree(f);
+    }
+  }
+
+  private static void deleteTree(java.io.File f) {
+    java.io.File[] kids = f.listFiles();
+    if (kids != null) for (java.io.File k : kids) deleteTree(k);
+    f.delete();
   }
 
   // ---------------------------------------------------------------- full-screen text editor
@@ -2643,7 +2790,7 @@ public final class EditorActivity extends Activity {
       if (t == null) continue;
       TextView chip = Ui.chip(this, t.optString("name"), () -> applyTemplate(t));
       chip.setOnLongClickListener(v -> {
-        new android.app.AlertDialog.Builder(this)
+        new AlertDialog.Builder(this)
             .setMessage("تحذف قالب «" + t.optString("name") + "»؟")
             .setPositiveButton("احذف", (d, w) -> {
               try {
@@ -2704,14 +2851,7 @@ public final class EditorActivity extends Activity {
     editingLayer = false;
     org.json.JSONObject look = t.optJSONObject("look");
     if (look != null) style.applyLook(look);
-    sliders.clear();
-    bgChips.clear();
-    tools[3] = buildLook();
-    tools[4] = buildMarkCard();
-    if (openTool == 3) {
-      panelBody.removeAllViews();
-      panelBody.addView(tools[3]);
-    }
+    refreshTools();
     pushLayers(true);
     afterLook(true);
     Ui.toast(this, "تطبّق القالب ✓ — «تراجع» يرجّعك");
@@ -2726,13 +2866,13 @@ public final class EditorActivity extends Activity {
     FrameLayout box = new FrameLayout(this);
     box.setPadding(dp(20), dp(8), dp(20), 0);
     box.addView(e);
-    android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
+    AlertDialog.Builder b = new AlertDialog.Builder(this)
         .setTitle(title)
         .setView(box)
         .setPositiveButton("حفظ", (d, w) -> done.accept(e.getText().toString().trim()))
         .setNegativeButton("إلغاء", null);
     if (remove != null) b.setNeutralButton("احذف", (d, w) -> remove.run());
-    android.app.AlertDialog d = b.create();
+    AlertDialog d = b.create();
     d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     d.show();
     e.requestFocus();
@@ -2807,7 +2947,7 @@ public final class EditorActivity extends Activity {
     for (int i = 0; i < Speech.MODELS.length; i++) {
       int k = i;
       Speech.Model m = Speech.MODELS[i];
-      boolean here = Speech.installed(this, m);
+      boolean here = m.ready(this), removable = here && m.url != null;
       LinearLayout card = Ui.card(this);
       card.setOrientation(LinearLayout.HORIZONTAL);
       card.setGravity(Gravity.CENTER_VERTICAL);
@@ -2815,10 +2955,10 @@ public final class EditorActivity extends Activity {
       card.setBackground(Ui.outlined(Ui.CARD, k == chosen ? Ui.ACCENT2 : Ui.STROKE, dp(18), dp(k == chosen ? 2 : 1)));
       LinearLayout t = Ui.column(this);
       t.addView(Ui.text(this, m.title, 14, Ui.TEXT));
-      t.addView(Ui.text(this, m.note + (here ? " · موجود ✓" : " · ينزل مرة وحدة " + m.size), 12, Ui.MUTED), Ui.lp(-1, -2, dp(2)));
+      t.addView(Ui.text(this, m.note + (m.url == null ? " · جاهز بدون تنزيل" : here ? " · موجود ✓" : " · ينزل مرة وحدة " + m.size), 12, Ui.MUTED), Ui.lp(-1, -2, dp(2)));
       card.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
-      if (here) card.addView(Ui.iconButton(this, "trash", "احذف ملف اللغة", () ->
-          new android.app.AlertDialog.Builder(this)
+      if (removable) card.addView(Ui.iconButton(this, "trash", "احذف ملف اللغة", () ->
+          new AlertDialog.Builder(this)
               .setMessage("تحذف ملف اللغة وتوفّر " + m.size + "؟ إذا احتجته ينزل من جديد.")
               .setPositiveButton("احذف", (d, w) -> { Speech.delete(this, m); renderSpeechPanel(); })
               .setNegativeButton("إلغاء", null)
@@ -2836,21 +2976,11 @@ public final class EditorActivity extends Activity {
       c.addView(chipRow(LANGUAGE_NAMES, Math.max(0, Arrays.asList(LANGUAGES).indexOf(speechLanguage())), k ->
           getSharedPreferences("editor", 0).edit().putString("speechLanguage", LANGUAGES[k]).apply()));
     }
-    List<Clip> clips = clipsToExport();
-    long total = 0;
-    for (Clip x : clips) total += x.length();
-    c.addView(Ui.primary(this, Speech.installed(this, m) ? "اكتب الكلام" : "نزّل (" + m.size + ") واكتب الكلام", "speech", () -> {
-      if (ExportService.status.running) {
-        Ui.toast(this, "انتظر لين يخلص التصدير");
-        return;
-      }
-      if (player != null) player.pause();
-      speechSettings = false;
-      Speech.start(this, uri, clips, m, speechLanguage());
-      speechWasRunning = true;
-      renderSpeechPanel();
-    }), Ui.lp(-1, dp(52), dp(14)));
-    c.addView(Ui.text(this, clips.size() > 1 ? "يكتب كلام " + clips.size() + " مقاطع · " + Ui.duration(total) : "يكتب كلام الجزء المحدد · " + Ui.duration(total), 12, Ui.MUTED), Ui.lp(-1, -2, dp(8)));
+    c.addView(Ui.primary(this, m.ready(this) ? "اكتب الكلام" : "نزّل (" + m.size + ") واكتب الكلام", "speech",
+        () -> startSpeech(m, false)), Ui.lp(-1, dp(52), dp(14)));
+    c.addView(Ui.text(this, "يكتب كلام الجزء المحدد · " + Ui.duration(timeline.end() - timeline.start()), 12, Ui.MUTED), Ui.lp(-1, -2, dp(8)));
+    if (queue.size() > 1)
+      c.addView(Ui.ghost(this, "اكتب كلام كل المقاطع (" + queue.size() + ")", "stack", () -> startSpeech(m, true)), Ui.lp(-1, dp(44), dp(8)));
     LinearLayout more = Ui.row(this);
     more.addView(Ui.ghost(this, "استورد ملف SRT", "plus", () -> pick(PICK_SRT, "*/*")), new LinearLayout.LayoutParams(0, dp(44), 1));
     if (again) {
@@ -2859,6 +2989,28 @@ public final class EditorActivity extends Activity {
       more.addView(Ui.ghost(this, "رجوع", "back", () -> { speechSettings = false; renderSpeechPanel(); }), bl);
     }
     c.addView(more, Ui.lp(-1, -2, dp(12)));
+  }
+
+  private void startSpeech(Speech.Model m, boolean all) {
+    if (ExportService.status.isBusy()) {
+      Ui.toast(this, "انتظر لين يخلص التصدير");
+      return;
+    }
+    if (player != null) player.pause();
+    // The words are stored with a clip, so the part being edited becomes one.
+    if (activeDraft == null) addToQueue(new Clip(timeline.start(), timeline.end(), -1), false);
+    persistDrafts();
+    List<ClipDraft> targets = all ? queue : Collections.singletonList(activeDraft);
+    List<Clip> clips = new ArrayList<>();
+    List<String> ids = new ArrayList<>();
+    for (ClipDraft d : targets) {
+      clips.add(d.clip);
+      ids.add(d.id);
+    }
+    speechSettings = false;
+    Speech.start(this, uri, clips, ids, m, speechLanguage());
+    speechWasRunning = true;
+    renderSpeechPanel();
   }
 
   private void buildSpeechCues(Layer l) {
@@ -2916,7 +3068,62 @@ public final class EditorActivity extends Activity {
       player.setSeekParameters(SeekParameters.EXACT);
       player.seekTo(q.start + 1);
     }
-    askText("عدّل الكلام", q.text, () -> swapCue(l, q, null), text -> swapCue(l, q, text.isEmpty() ? null : q.withText(text)));
+    LinearLayout fields = Ui.column(this);
+    fields.setPadding(dp(20), dp(8), dp(20), 0);
+    EditText text = new EditText(this);
+    text.setText(q.text);
+    text.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+    fields.addView(text);
+    fields.addView(Ui.text(this, "يظهر ويختفي (ثواني من بداية الفيديو)", 12, Ui.MUTED), Ui.lp(-1, -2, dp(8)));
+    LinearLayout times = Ui.row(this);
+    EditText start = cueTime(q.start, "يظهر"), end = cueTime(q.end, "يختفي");
+    times.addView(start, new LinearLayout.LayoutParams(0, -2, 1));
+    times.addView(end, new LinearLayout.LayoutParams(0, -2, 1));
+    fields.addView(times);
+    AlertDialog d = new AlertDialog.Builder(this)
+        .setTitle("عدّل الكلام")
+        .setView(fields)
+        .setNegativeButton("إلغاء", null)
+        .setNeutralButton("احذف السطر", (x, w) -> swapCue(l, q, null))
+        .setPositiveButton("حفظ", null)
+        .create();
+    d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+      try {
+        long a = parseSeconds(start), b = parseSeconds(end);
+        String value = text.getText().toString().trim();
+        if (b <= a || b > info.durationMs + 1000) throw new IllegalArgumentException();
+        // Untouched times keep the exact moment of every word.
+        if (Math.abs(a - q.start) < 5) a = q.start;
+        if (Math.abs(b - q.end) < 5) b = q.end;
+        swapCue(l, q, value.isEmpty() ? null : new Cue(a, b, value, a == q.start ? q.starts : null));
+        d.dismiss();
+      } catch (IllegalArgumentException e) {
+        Ui.toast(this, "تأكد إن وقت الاختفاء بعد وقت الظهور");
+      }
+    }));
+    d.show();
+  }
+
+  private EditText cueTime(long ms, String label) {
+    EditText e = new EditText(this);
+    e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+    e.setHint(label);
+    e.setContentDescription(label);
+    e.setText(String.format(Locale.US, "%.2f", ms / 1000.0));
+    return e;
+  }
+
+  /** Accepts Arabic digits and either decimal mark. */
+  private static long parseSeconds(EditText input) {
+    StringBuilder value = new StringBuilder();
+    for (char c : input.getText().toString().trim().toCharArray()) {
+      int digit = Character.digit(c, 10);
+      value.append(digit >= 0 ? (char) ('0' + digit) : c == '٫' || c == ',' ? '.' : c);
+    }
+    double seconds = Double.parseDouble(value.toString());
+    if (!(seconds >= 0 && seconds < 1e6)) throw new IllegalArgumentException();
+    return Math.round(seconds * 1000);
   }
 
   private void swapCue(Layer l, Cue old, Cue fresh) {
@@ -2925,7 +3132,7 @@ public final class EditorActivity extends Activity {
     if (i < 0) return;
     if (fresh == null) cues.remove(i);
     else cues.set(i, fresh);
-    l.cues = Collections.unmodifiableList(cues);
+    l.cues = Cue.tidy(cues);
     pushLayers(true);
     renderSpeechPanel();
   }
@@ -2959,19 +3166,37 @@ public final class EditorActivity extends Activity {
   };
 
   private void writeSpeech(Speech.Result done) {
-    Layer l = captionsOrNew();
     int words = 0;
-    List<Cue> cues = l.cues;
     for (int i = 0; i < done.clips.size(); i++) {
-      words += done.words.get(i).size();
-      cues = Cue.replace(cues, done.clips.get(i).startMs, done.clips.get(i).endMs, Cue.group(done.words.get(i), l.perCue));
+      List<Cue.Word> heard = done.words.get(i);
+      ClipDraft draft = draftById(done.ids.get(i));
+      if (heard.isEmpty() || draft == null) continue;
+      words += heard.size();
+      Clip c = done.clips.get(i);
+      Layer l;
+      if (draft == activeDraft) l = captionsOrNew();
+      else {
+        List<Layer> own = new ArrayList<>(draft.style.layers);
+        l = null;
+        for (Layer x : own) if (x.type == Layer.CAPTIONS) l = x;
+        if (l == null) {
+          Layer look = captions();
+          l = look == null ? Layer.captions() : look.copy();
+          l.id = UUID.randomUUID().toString();
+          l.source = uri.toString();
+          l.cues = Collections.emptyList();
+          own.add(l);
+        }
+        draft.style.layers = Collections.unmodifiableList(own);
+      }
+      l.cues = Cue.replace(l.cues, c.startMs, c.endMs, Cue.group(heard, l.perCue));
     }
     if (words == 0) {
       Ui.toast(this, "ما سمعت كلام واضح في هذا الجزء");
       return;
     }
-    l.cues = cues;
     pushLayers(true);
+    scheduleDraftSave();
     if (openTool == TOOL_SPEECH) renderSpeechPanel();
     Ui.toast(this, "انكتب الكلام ✓ راجعه وعدّل اللي تبي");
   }
@@ -3166,16 +3391,61 @@ public final class EditorActivity extends Activity {
     return c;
   }
 
-  private void addToQueue(Clip c, boolean announce) {
-    for (Clip q : queue)
-      if (Math.abs(q.startMs - c.startMs) < 300 && Math.abs(q.endMs - c.endMs) < 300) {
-        if (announce) Ui.toast(this, "هذا المقطع موجود من قبل");
-        return;
-      }
-    queue.add(c);
-    Collections.sort(queue, (a, b) -> Long.compare(a.startMs, b.startMs));
+  private ClipDraft ensureDraft(Clip clip, ShortStyle template) {
+    for (ClipDraft draft : queue) if (draft.matches(clip)) return draft;
+    ClipDraft draft = new ClipDraft(clip, ClipDraft.snapshot(template));
+    queue.add(draft);
+    return draft;
+  }
+
+  private void addToQueue(Clip clip, boolean announce) {
+    if (info == null) return;
+    if (activeDraft == null) {
+      editDraft(ensureDraft(clip, style), false);
+    } else {
+      saveActiveDraft();
+      activeDraft = new ClipDraft(clip, ClipDraft.snapshot(style));
+      queue.add(activeDraft);
+    }
     renderQueue();
-    if (announce) Ui.toast(this, "انضاف للمقاطع ✓ (" + queue.size() + ")");
+    scheduleDraftSave();
+    if (announce) Ui.toast(this, "المقطع محفوظ في القائمة");
+  }
+
+  private void saveActiveDraft() {
+    if (activeDraft == null || info == null) return;
+    activeDraft.clip = new Clip(timeline.start(), timeline.end(), activeDraft.clip.score);
+    activeDraft.style = ClipDraft.snapshot(style);
+  }
+
+  private void persistDrafts() {
+    if (info == null) return;
+    saveActiveDraft();
+    ClipDraft.save(this, uri, info.durationMs, queue);
+  }
+
+  private final Runnable saveDraftsLater = this::persistDrafts;
+
+  private void scheduleDraftSave() {
+    main.removeCallbacks(saveDraftsLater);
+    main.postDelayed(saveDraftsLater, 300);
+  }
+
+  private void editDraft(ClipDraft draft, boolean close) {
+    if (info == null) return;
+    if (!queue.contains(draft)) queue.add(draft);
+    if (draft != activeDraft) {
+      saveActiveDraft();
+      main.removeCallbacks(saveLayers);
+      activeDraft = draft;
+      showStyle(draft.style);
+      refreshTools();
+      applyClip(draft.clip);
+    }
+    if (player != null) player.pause();
+    if (close) closePanel();
+    renderQueue();
+    scheduleDraftSave();
   }
 
   private void renderQueue() {
@@ -3184,8 +3454,10 @@ public final class EditorActivity extends Activity {
     queueTitle.setText("كل مقطع يطلع شورت مستقل، وتصدّرها كلها مرة وحدة.");
     TextView label = (TextView) toolButtons.get(5).getChildAt(1);
     label.setText(queue.isEmpty() ? "المقاطع" : "المقاطع " + queue.size());
-    timeline.setQueued(queue);
-    exportButtonTop.setText(queue.size() > 1 ? "تصدير " + queue.size() : "تصدير");
+    List<Clip> ranges = new ArrayList<>();
+    for (ClipDraft draft : queue) ranges.add(draft.clip);
+    timeline.setQueued(ranges);
+    exportButtonTop.setText("تصدير");
     queueList.removeAllViews();
     if (queue.isEmpty()) {
       TextView e = Ui.text(this, "ما فيه مقاطع مضافة.\nإذا صدّرت الحين بيطلع الجزء المحدد بالشريط.", 13, Ui.MUTED);
@@ -3196,7 +3468,8 @@ public final class EditorActivity extends Activity {
       return;
     }
     for (int i = 0; i < queue.size(); i++) {
-      Clip c = queue.get(i);
+      ClipDraft draft = queue.get(i);
+      Clip c = draft.clip;
       LinearLayout row = Ui.card(this);
       row.setOrientation(LinearLayout.HORIZONTAL);
       row.setGravity(Gravity.CENTER_VERTICAL);
@@ -3209,8 +3482,15 @@ public final class EditorActivity extends Activity {
       LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -2, 1);
       tl.setMarginStart(dp(12));
       row.addView(t, tl);
-      row.addView(Ui.iconButton(this, "play", "عاين", () -> { applyClip(c); playSelection(); }), new LinearLayout.LayoutParams(dp(38), dp(38)));
-      ImageView del = Ui.iconButton(this, "trash", "احذف", () -> { queue.remove(c); renderQueue(); });
+      row.addView(Ui.ghost(this, draft == activeDraft ? "محدد" : "عدّل", null,
+          () -> editDraft(draft, true)), new LinearLayout.LayoutParams(-2, dp(44)));
+      row.setOnClickListener(v -> editDraft(draft, true));
+      ImageView del = Ui.iconButton(this, "trash", "احذف", () -> {
+        queue.remove(draft);
+        if (activeDraft == draft) activeDraft = null;
+        renderQueue();
+        scheduleDraftSave();
+      });
       ((Ui.Glyph) del.getDrawable()).paint.setColor(Ui.DANGER);
       LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(38), dp(38));
       dl.setMarginStart(dp(6));
@@ -3225,7 +3505,7 @@ public final class EditorActivity extends Activity {
     scrim = new View(this);
     scrim.setBackgroundColor(0x99000000);
     scrim.setVisibility(View.GONE);
-    scrim.setOnClickListener(v -> { if (!ExportService.status.running) hideSheet(); });
+    scrim.setOnClickListener(v -> hideSheet());
     root.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
 
     sheet = Ui.column(this);
@@ -3246,14 +3526,15 @@ public final class EditorActivity extends Activity {
     sheetSettings = Ui.column(this);
     sheetSettings.addView(Ui.text(this, "الدقة", 14, Ui.TEXT), Ui.lp(-1, -2, dp(14)));
     LinearLayout qr = Ui.row(this);
-    String[] qn = {"720p", "1080p ⭐", "1440p"};
+    String[] qn = {"720p", "1080p", "1440p", "4K"};
     List<TextView> qc = new ArrayList<>();
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < EXPORT_WIDTHS.length; i++) {
       int k = i;
       TextView chip = Ui.chip(this, qn[i], null);
       chip.setOnClickListener(v -> {
         quality = k;
         for (int j = 0; j < qc.size(); j++) Ui.select(qc.get(j), j == k);
+        updateExportFormat();
         saveEditorPrefs();
       });
       qc.add(chip);
@@ -3263,9 +3544,13 @@ public final class EditorActivity extends Activity {
       qr.addView(chip, lp);
     }
     sheetSettings.addView(qr, Ui.lp(-1, -2, dp(8)));
+    sheetFormat = Ui.text(this, "", 12, Ui.MUTED);
+    sheetFormat.setTextDirection(View.TEXT_DIRECTION_LTR);
+    sheetSettings.addView(sheetFormat, Ui.lp(-1, -2, dp(5)));
+    updateExportFormat();
     sheetSettings.addView(Ui.text(this, "عدد الإطارات", 14, Ui.TEXT), Ui.lp(-1, -2, dp(14)));
     LinearLayout fr = Ui.row(this);
-    String[] fn = {"مثل الأصل", "30 إطار"};
+    String[] fn = {"مثل الأصل", "حتى 30 إطار/ث"};
     List<TextView> fc = new ArrayList<>();
     for (int i = 0; i < 2; i++) {
       boolean k = i == 1;
@@ -3283,7 +3568,9 @@ public final class EditorActivity extends Activity {
     }
     sheetSettings.addView(fr, Ui.lp(-1, -2, dp(8)));
     sheetSettings.addView(Ui.text(this, "ينحفظ بالاستديو في Movies/ShortsMaker.", 12, Ui.MUTED), Ui.lp(-1, -2, dp(12)));
-    sheetSettings.addView(Ui.primary(this, "صدّر الحين", "export", this::startExport), Ui.lp(-1, dp(54), dp(16)));
+    sheetSettings.addView(Ui.primary(this, "صدّر الحالي", "export", () -> startExport(false)), Ui.lp(-1, dp(54), dp(16)));
+    sheetAll = Ui.ghost(this, "", "stack", () -> startExport(true));
+    sheetSettings.addView(sheetAll, Ui.lp(-1, dp(48), dp(8)));
     sheet.addView(sheetSettings);
 
     sheetProgress = Ui.column(this);
@@ -3292,7 +3579,10 @@ public final class EditorActivity extends Activity {
     sheetText = Ui.text(this, "", 14, Ui.MUTED);
     sheetProgress.addView(sheetText, Ui.lp(-1, -2, dp(10)));
     LinearLayout row = Ui.row(this);
-    sheetAction = Ui.primary(this, "شغّل", "play", this::openOutput);
+    sheetAction = Ui.primary(this, "بالخلفية", "down", () -> {
+      if (ExportService.status.isBusy()) hideSheet();
+      else openOutput();
+    });
     sheetCancel = Ui.ghost(this, "إلغاء", null, this::cancelOrClose);
     row.addView(sheetAction, new LinearLayout.LayoutParams(0, dp(50), 1));
     LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(0, dp(50), 1);
@@ -3305,24 +3595,23 @@ public final class EditorActivity extends Activity {
     sheet.setVisibility(View.GONE);
   }
 
-  private List<Clip> clipsToExport() {
-    return queue.isEmpty() ? Collections.singletonList(new Clip(timeline.start(), timeline.end(), -1)) : new ArrayList<>(queue);
+  private void updateExportFormat() {
+    int width = EXPORT_WIDTHS[quality];
+    sheetFormat.setText(width + " × " + width * 16 / 9 + " · MP4");
   }
 
   private void openExportSheet() {
     if (info == null) return;
     if (player != null) player.pause();
     hideBubble();
-    if (ExportService.status.running) {
+    if (ExportService.status.isBusy()) {
       showSheet(true);
       return;
     }
-    List<Clip> clips = clipsToExport();
-    long total = 0;
-    for (Clip c : clips) total += (long) (c.length() / style.speed);
-    sheetSummary.setText(clips.size() == 1
-        ? "شورت واحد · " + Ui.duration(total)
-        : clips.size() + " شورتات · المجموع " + Ui.duration(total));
+    restorePreviewAfterExport();
+    sheetSummary.setText("المقطع الحالي · " + Ui.duration(shortLength()));
+    sheetAll.setText("صدّر الكل (" + queue.size() + ")");
+    sheetAll.setVisibility(queue.size() > 1 ? View.VISIBLE : View.GONE);
     showSheet(false);
   }
 
@@ -3338,46 +3627,47 @@ public final class EditorActivity extends Activity {
       sheet.animate().translationY(0).setDuration(420).setInterpolator(Ui.EASE).start();
     }
     main.removeCallbacks(sheetPoll);
-    if (progress) main.post(sheetPoll);
+    if (progress) {
+      sheetAction.setText("بالخلفية");
+      Ui.icon(sheetAction, "down", 0xffffffff, 20);
+      sheetAction.setVisibility(View.VISIBLE);
+      main.post(sheetPoll);
+    }
   }
 
   private void hideSheet() {
-    main.removeCallbacks(sheetPoll);
+    if (!ExportService.status.isBusy() && player != null) main.removeCallbacks(sheetPoll);
     scrim.animate().alpha(0f).setDuration(220).withEndAction(() -> scrim.setVisibility(View.GONE)).start();
     sheet.animate().translationY(sheet.getHeight() + dp(40)).setDuration(300).setInterpolator(Ui.EASE)
         .withEndAction(() -> sheet.setVisibility(View.GONE)).start();
   }
 
-  private void startExport() {
-    if (info == null || ExportService.status.running) return;
+  private void startExport(boolean all) {
+    if (info == null || ExportService.status.isBusy() || (all && queue.isEmpty())) return;
     if (Speech.running) {
       Ui.toast(this, "انتظر لين تخلص كتابة الكلام");
       return;
     }
-    if (music != null) music.pause();
-    List<Clip> clips = clipsToExport();
-    style.save(this);
-    main.removeCallbacks(saveLayers);
-    Layer.save(this, layers);
-    int w = quality == 0 ? 720 : quality == 1 ? 1080 : 1440;
+    saveActiveDraft();
+    List<ClipDraft> clips = new ArrayList<>();
+    if (all) {
+      for (ClipDraft draft : queue) clips.add(new ClipDraft(draft.clip, ClipDraft.snapshot(draft.style)));
+    } else {
+      clips.add(new ClipDraft(new Clip(timeline.start(), timeline.end(), -1), ClipDraft.snapshot(style)));
+    }
+    persistDrafts();
+    int w = EXPORT_WIDTHS[quality];
     Intent i =
         new Intent(this, ExportService.class)
             .setData(uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            .putExtra("clips", Clip.encode(clips))
             .putExtra("name", name)
             .putExtra("cap30", cap30)
+            .putExtra("sourceFps", info.fps)
             .putExtra("w", w)
             .putExtra("h", w * 16 / 9);
-    startForegroundService(i);
-    ExportService.Status st = ExportService.status;
-    st.running = true;
-    st.total = clips.size();
-    st.index = 0;
-    st.percent = 0;
-    st.error = null;
-    st.outputs.clear();
-    st.message = "جارٍ التجهيز…";
+    suspendPreviewForExport();
+    ExportService.requestStart(this, i, clips, audio);
     sheetText.setTextColor(Ui.MUTED);
     showSheet(true);
   }
@@ -3385,43 +3675,54 @@ public final class EditorActivity extends Activity {
   private final Runnable sheetPoll = new Runnable() {
     public void run() {
       ExportService.Status st = ExportService.status;
-      if (st.running) {
+      if (st.isBusy()) {
         float overall = (st.index + st.percent / 100f) / Math.max(1, st.total);
         sheetBar.set(overall, st.percent == 0 && st.index == 0);
         sheetText.setText(st.message);
-        sheetAction.setVisibility(View.GONE);
-        sheetCancel.setText("إلغاء");
+        sheetCancel.setEnabled(st.running && !st.cancelling);
+        sheetCancel.setText(st.cancelling ? "جارٍ الإلغاء…" : "إلغاء");
         main.postDelayed(this, 300);
       } else {
-        sheetBar.set(st.error == null ? 1f : 0f, false);
+        restorePreviewAfterExport();
+        sheetBar.set(st.completed ? 1f : st.index / (float) Math.max(1, st.total), false);
         sheetText.setText(st.message);
         sheetText.setTextColor(st.error == null ? Ui.TEXT : Ui.DANGER);
         sheetAction.setVisibility(st.outputs.isEmpty() ? View.GONE : View.VISIBLE);
-        sheetAction.setText(st.outputs.size() > 1 ? "شغّل الأول" : "شغّل");
-        sheetCancel.setText("تم");
-        if (st.error == null && !st.outputs.isEmpty() && !queue.isEmpty()) {
-          queue.clear();
-          renderQueue();
-        }
+        sheetAction.setText(st.outputs.size() > 1 ? "افتح النتائج" : "شغّل");
+        Ui.icon(sheetAction, "play", 0xffffffff, 20);
+        sheetCancel.setEnabled(true);
+        sheetCancel.setText(st.error == null ? "تم" : "إعدادات التصدير");
       }
     }
   };
 
   private void cancelOrClose() {
     if (ExportService.status.running) {
-      startService(new Intent(this, ExportService.class).setAction("cancel"));
-      ExportService.status.running = false;
-      ExportService.status.message = "تم الإلغاء";
-      main.postDelayed(sheetPoll, 150);
-    } else {
-      hideSheet();
+      ExportService.requestCancel();
+      main.removeCallbacks(sheetPoll);
+      main.post(sheetPoll);
+    } else if (!ExportService.status.isBusy()) {
+      if (ExportService.status.error != null) openExportSheet();
+      else hideSheet();
     }
   }
 
   private void openOutput() {
     if (ExportService.status.outputs.isEmpty()) return;
+    List<Uri> outputs = new ArrayList<>(ExportService.status.outputs);
+    if (outputs.size() > 1) {
+      String[] names = new String[outputs.size()];
+      for (int i = 0; i < names.length; i++) names[i] = "شورت " + (i + 1);
+      new AlertDialog.Builder(this).setTitle("المقاطع المصدّرة")
+          .setItems(names, (dialog, index) -> playOutput(outputs.get(index))).show();
+      return;
+    }
+    playOutput(outputs.get(0));
+  }
+
+  private void playOutput(Uri output) {
     try {
-      startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(ExportService.status.outputs.get(0), "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+      startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(output, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
     } catch (Exception e) {
       Ui.toast(this, "ما لقيت تطبيق يشغّل الفيديو");
     }
@@ -3433,8 +3734,8 @@ public final class EditorActivity extends Activity {
 
   // ================================================================ player & selection
 
-  private void ready(Clip.Info i, String n) {
-    if (isDestroyed()) return;
+  private void ready(Clip.Info i, String n, List<ClipDraft> drafts) {
+    if (isFinishing() || isDestroyed()) return;
     info = i;
     name = n;
     timeline.setDuration(i.durationMs);
@@ -3443,32 +3744,60 @@ public final class EditorActivity extends Activity {
     timeline.focusSelection();
     onSelection(0, len, true);
     syncEdgeCards();
+    queue.addAll(drafts);
     long resumeAt = restoreProject(i);
-    if (resumeAt < 0) {
-      style.resetSound();
-      style.save(this);
-      tools[TOOL_SOUND] = buildSound();
+    if (ExportService.status.isBusy()) {
+      previewResumeMs = resumeAt;
+      suspendPreviewForExport();
+      showSheet(true);
+    } else {
+      setupPlayer(resumeAt);
     }
-    io.execute(() -> {
-      java.io.File[] old = musicDir().listFiles();
-      if (old != null) for (java.io.File f : old) if (!f.getName().equals(new java.io.File(style.music).getName())) f.delete();
-    });
-    setupPlayer();
     main.post(speechPoll);
-    if (resumeAt >= 0) player.seekTo(resumeAt);
-    loadThumbs();
-    loadAudio();
+    io.execute(this::cleanUnusedFiles);
     main.postDelayed(() -> {
       main.removeCallbacks(commitHistory);
       history.clear();
       historyIndex = -1;
       commitHistory.run();
     }, 700);
-    if (ExportService.status.running) showSheet(true);
   }
 
-  private void setupPlayer() {
-    player = new ExoPlayer.Builder(this).build();
+  private void suspendPreviewForExport() {
+    main.removeCallbacks(tick);
+    previewReady = false;
+    cancelThumbs();
+    cancelAudioLoad();
+    if (analysing) {
+      if (audioLoadFinished) cancelAnalysis = true;
+      else finishAnalysis("توقف البحث أثناء التصدير");
+    }
+    if (music != null) music.pause();
+    ExoPlayer preview = player;
+    if (preview != null) {
+      previewResumeMs = preview.getCurrentPosition();
+      player = null;
+      preview.release();
+    }
+    texture.setVisibility(View.INVISIBLE);
+    playIcon.setVisibility(View.INVISIBLE);
+    previewMessage.setText("المعاينة متوقفة أثناء التصدير");
+    previewMessage.setVisibility(View.VISIBLE);
+  }
+
+  private void restorePreviewAfterExport() {
+    if (info != null && player == null && !ExportService.status.isBusy()) {
+      setupPlayer(previewResumeMs);
+    }
+  }
+
+  private void setupPlayer(long positionMs) {
+    ExoPlayer preview = new ExoPlayer.Builder(this).build();
+    player = preview;
+    previewMessage.setText("جارٍ تجهيز المعاينة…");
+    previewMessage.setVisibility(View.VISIBLE);
+    texture.setVisibility(View.VISIBLE);
+    playIcon.setVisibility(View.INVISIBLE);
     style.clock = clock;
     if (effectsOn) player.setVideoEffects(Collections.singletonList(new ShortFrameEffect(style)));
     player.setVideoTextureView(texture);
@@ -3476,54 +3805,88 @@ public final class EditorActivity extends Activity {
     player.addListener(
         new Player.Listener() {
           @Override
+          public void onRenderedFirstFrame() {
+            if (player != preview || isFinishing()) return;
+            if (previewMessage.getVisibility() != View.VISIBLE) return;
+            previewMessage.setVisibility(View.GONE);
+            playIcon.setVisibility(View.VISIBLE);
+            onPreviewPrepared();
+          }
+
+          @Override
           public void onIsPlayingChanged(boolean playing) {
+            if (player != preview) return;
             playIcon.setImageDrawable(new Ui.Glyph(playing ? "pause" : "play", 0xffffffff));
             playIcon.animate().alpha(playing ? 0f : 1f).scaleX(playing ? .8f : 1f).scaleY(playing ? .8f : 1f).setDuration(220).start();
           }
 
           @Override
           public void onPlayerError(PlaybackException error) {
+            if (player != preview) return;
             ErrorLog.record("Preview player (effects=" + effectsOn + ")", error);
             if (effectsOn) {
               effectsOn = false;
-              long pos = player.getCurrentPosition();
-              player.release();
-              setupPlayer();
-              player.seekTo(pos);
+              long pos = preview.getCurrentPosition();
+              player = null;
+              preview.release();
+              setupPlayer(pos);
               Ui.toast(EditorActivity.this, "المعاينة بدون الغباش على هذا الجهاز — التصدير يطلع طبيعي");
             } else {
+              previewMessage.setText("تعذّر تشغيل المعاينة");
+              onPreviewPrepared();
               Ui.toast(EditorActivity.this, "تعذّر تشغيل الفيديو: " + error.getErrorCodeName());
             }
           }
         });
-    player.prepare();
-    player.seekTo(timeline.start());
+    preview.seekTo(Math.max(0, Math.min(positionMs, info.durationMs - 1)));
+    preview.prepare();
     applySound();
     main.removeCallbacks(tick);
     main.post(tick);
   }
 
+  private void onPreviewPrepared() {
+    if (previewReady) return;
+    previewReady = true;
+    loadDetailThumbs();
+    loadThumbs();
+    loadAudioForWaves();
+  }
+
   private final Runnable tick = new Runnable() {
+    long lastPosition = -1, lastStart = -1, lastEnd = -1;
+
     public void run() {
       if (player == null) return;
-      long pos = player.getCurrentPosition();
-      if (player.isPlaying() && pos >= timeline.end()) {
-        player.setSeekParameters(SeekParameters.EXACT);
-        player.seekTo(timeline.start());
-        pos = timeline.start();
+      if (!timeline.isScrubbing()) {
+        long pos = player.getCurrentPosition();
+        if (player.isPlaying() && pos >= timeline.end()) {
+          player.setSeekParameters(SeekParameters.EXACT);
+          player.seekTo(timeline.start());
+          pos = timeline.start();
+        }
+        clock.update(pos, player.isPlaying(), timeline.start());
+        if (pos != lastPosition || timeline.start() != lastStart || timeline.end() != lastEnd) {
+          updateTimelinePosition(pos);
+          lastPosition = pos;
+          lastStart = timeline.start();
+          lastEnd = timeline.end();
+        }
       }
-      timeline.setPlayhead(pos);
-      clock.update(pos, player.isPlaying(), timeline.start());
-      syncMusic(pos);
-      if (selected != null && selected.type == Layer.CAPTIONS && Cue.near(selected.cues, pos) != Cue.near(selected.cues, uiRenderer.now)) selectionView.invalidate();
-      uiRenderer.now = pos;
-      overview.invalidate();
-      long len = timeline.end() - timeline.start();
-      long in = Math.max(0, Math.min(len, pos - timeline.start()));
-      counter.setText(Ui.time((long) (in / style.speed)) + " من " + Ui.time((long) (len / style.speed)));
+      syncMusic(player.getCurrentPosition());
       main.postDelayed(this, 33);
     }
   };
+
+  private void updateTimelinePosition(long pos) {
+    timeline.setPlayhead(pos);
+    overview.invalidate();
+    long duration = timeline.end() - timeline.start();
+    long elapsed = Math.max(0, Math.min(duration, pos - timeline.start()));
+    counter.setText(Ui.time((long) (elapsed / style.speed)) + " من " + Ui.time((long) (duration / style.speed)));
+    if (selected != null && selected.type == Layer.CAPTIONS && Cue.near(selected.cues, pos) != Cue.near(selected.cues, uiRenderer.now)) selectionView.invalidate();
+    uiRenderer.now = pos;
+  }
 
   private void togglePlay() {
     if (player == null) return;
@@ -3562,6 +3925,10 @@ public final class EditorActivity extends Activity {
     if (bubble != null && bubble.getVisibility() == View.VISIBLE) showBubble();
     if (finished) {
       syncLengthChips();
+      if (activeDraft != null) {
+        activeDraft.clip = new Clip(s, e, activeDraft.clip.score);
+        scheduleDraftSave();
+      }
       markDirty();
       if (openTool == TOOL_SPEECH) renderSpeechPanel();
     }
@@ -3578,7 +3945,7 @@ public final class EditorActivity extends Activity {
     timeline.setSelection(s, s + l);
     timeline.focusSelection();
     onSelection(s, s + l, true);
-    if (signal != null) repick();
+    if (signal != null && activeDraft == null) repick();
   }
 
   private void syncLengthChips() {
@@ -3616,26 +3983,39 @@ public final class EditorActivity extends Activity {
 
   // ---------------------------------------------------------------- thumbnails
 
+  private Future<?> overviewThumbs, detailThumbs;
+  private boolean overviewLoaded;
+
   private void loadThumbs() {
-    thumbsIo.execute(() -> {
+    if (overviewLoaded || overviewThumbs != null) return;
+    long duration = info.durationMs;
+    overviewThumbs = thumbsIo.submit(() -> {
       int n = 16;
       Bitmap[] thumbs = new Bitmap[n];
       MediaMetadataRetriever r = new MediaMetadataRetriever();
       try {
         r.setDataSource(this, uri);
-        for (int i = 0; i < n && !isDestroyed(); i++) {
-          long t = (long) ((i + .5) * info.durationMs / n) * 1000;
+        for (int i = 0; i < n && !Thread.currentThread().isInterrupted(); i++) {
+          long t = (long) ((i + .5) * duration / n) * 1000;
           thumbs[i] = r.getScaledFrameAtTime(t, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 192, 108);
           if (i % 4 == 3 || i == n - 1) {
             Bitmap[] copy = thumbs.clone();
-            main.post(() -> { timeline.setThumbs(copy); overview.invalidate(); });
+            main.post(() -> {
+              if (!previewReady || isFinishing() || isDestroyed()) return;
+              timeline.setThumbs(copy);
+              overview.invalidate();
+            });
           }
         }
       } catch (Exception ignored) {
       } finally {
         try { r.release(); } catch (Exception ignored) {}
       }
-      main.post(this::requestDetailThumbs);
+      if (!Thread.currentThread().isInterrupted()) {
+        main.post(() -> {
+          if (previewReady) overviewLoaded = true;
+        });
+      }
     });
   }
 
@@ -3643,35 +4023,53 @@ public final class EditorActivity extends Activity {
 
   /** Debounced: sharper thumbnails for whatever range the timeline shows now. */
   private void requestDetailThumbs() {
+    if (!previewReady) return;
+    thumbsGen.incrementAndGet();
+    if (detailThumbs != null) detailThumbs.cancel(true);
     main.removeCallbacks(detailJob);
     main.postDelayed(detailJob, 280);
   }
 
   private void loadDetailThumbs() {
-    if (info == null) return;
+    if (!previewReady || isFinishing() || isDestroyed()) return;
     long vs = timeline.viewStart(), ve = timeline.viewEnd();
     if (ve - vs >= info.durationMs * 0.7) {
       timeline.setDetailThumbs(0, 0, new Bitmap[0]);
       return;
     }
     int gen = thumbsGen.incrementAndGet();
-    thumbsIo.execute(() -> {
+    detailThumbs = thumbsIo.submit(() -> {
+      if (gen != thumbsGen.get() || Thread.currentThread().isInterrupted()) return;
       int n = 10;
       Bitmap[] out = new Bitmap[n];
       MediaMetadataRetriever r = new MediaMetadataRetriever();
       try {
         r.setDataSource(this, uri);
         for (int i = 0; i < n; i++) {
-          if (gen != thumbsGen.get() || isDestroyed()) return;
+          if (gen != thumbsGen.get() || Thread.currentThread().isInterrupted()) return;
           long t = vs + (long) ((i + .5) * (ve - vs) / n);
           out[i] = r.getScaledFrameAtTime(t * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 192, 108);
         }
-        if (gen == thumbsGen.get()) main.post(() -> timeline.setDetailThumbs(vs, ve, out));
+        main.post(() -> {
+          if (gen == thumbsGen.get() && previewReady && !isFinishing() && !isDestroyed()) {
+            timeline.setDetailThumbs(vs, ve, out);
+          }
+        });
       } catch (Exception ignored) {
       } finally {
         try { r.release(); } catch (Exception ignored) {}
       }
     });
+  }
+
+  private void cancelThumbs() {
+    main.removeCallbacks(detailJob);
+    thumbsGen.incrementAndGet();
+    if (detailThumbs != null) detailThumbs.cancel(true);
+    if (overviewThumbs != null) {
+      overviewThumbs.cancel(true);
+      overviewThumbs = null;
+    }
   }
 
   private Bitmap frameAt(long ms, int w, int h) {
@@ -3693,7 +4091,7 @@ public final class EditorActivity extends Activity {
   public void onBackPressed() {
     if (textOverlay != null) closeTextEditor(true);
     else if (fullscreen) toggleFullscreen();
-    else if (sheet != null && sheet.getVisibility() == View.VISIBLE && !ExportService.status.running) hideSheet();
+    else if (sheet != null && sheet.getVisibility() == View.VISIBLE) hideSheet();
     else if (openTool >= 0) closePanel();
     else super.onBackPressed();
   }
@@ -3701,6 +4099,11 @@ public final class EditorActivity extends Activity {
   @Override
   protected void onPause() {
     super.onPause();
+    main.removeCallbacks(tick);
+    if (main.hasCallbacks(saveLayers)) {
+      main.removeCallbacks(saveLayers);
+      saveLayers.run();
+    } else if (info != null) persistDrafts();
     if (player != null) player.pause();
     if (music != null) music.pause();
     flushHistory();
@@ -3710,13 +4113,17 @@ public final class EditorActivity extends Activity {
   @Override
   protected void onResume() {
     super.onResume();
-    if (sheet != null && ExportService.status.running) showSheet(true);
+    restorePreviewAfterExport();
+    main.removeCallbacks(tick);
+    if (player != null) main.post(tick);
+    if (sheet != null && sheet.getVisibility() == View.VISIBLE && ExportService.status.isBusy()) showSheet(true);
   }
 
   @Override
   protected void onDestroy() {
     cancelAnalysis = true;
-    thumbsGen.incrementAndGet();
+    cancelAudioLoad();
+    cancelThumbs();
     cancelPanelAnimation();
     if (timelineAnim != null) {
       timelineAnim.removeAllListeners();

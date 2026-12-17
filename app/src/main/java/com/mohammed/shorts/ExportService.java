@@ -22,36 +22,78 @@ import java.util.*;
 /** Exports a list of parts one after another, each as its own vertical Short. */
 @androidx.annotation.OptIn(markerClass = androidx.media3.common.util.UnstableApi.class)
 public final class ExportService extends Service {
+  static final int UHD_WIDTH = 2160;
   static final String CHANNEL = "export";
   static final int NOTE = 81, NOTE_DONE = 82;
 
   /** What the editor shows while exporting. Read on the UI thread only. */
   static final class Status {
-    boolean running;
+    boolean starting, running, cancelling, completed;
     int index, total, percent;
     String message = "";
     String error;
     final List<Uri> outputs = new ArrayList<>();
+
+    boolean isBusy() {
+      return starting || running;
+    }
   }
 
   static final Status status = new Status();
-  static ExportService active;
+  private static ExportService active;
+  private static AudioData pendingAudio;
+  private static List<ClipDraft> pendingClips;
+
+  static void requestStart(Context context, Intent request, List<ClipDraft> clips, AudioData audio) {
+    if (status.isBusy()) return;
+    status.starting = true;
+    status.cancelling = false;
+    status.completed = false;
+    status.error = null;
+    status.outputs.clear();
+    status.total = clips.size();
+    status.index = 0;
+    status.percent = 0;
+    status.message = "جارٍ التجهيز…";
+    pendingAudio = audio;
+    pendingClips = new ArrayList<>(clips);
+    try {
+      // The export button is in a visible Activity. Let the service attempt promotion itself.
+      // If Android rejects promotion, report the error without leaving a foreground-start deadline.
+      if (context.startService(request) == null) {
+        throw new IllegalStateException("Export service is unavailable");
+      }
+    } catch (RuntimeException e) {
+      ErrorLog.record("Unable to start from the editor", e);
+      pendingAudio = null;
+      pendingClips = null;
+      status.starting = false;
+      status.error = "تعذّر تشغيل خدمة التصدير";
+      status.message = status.error;
+    }
+  }
+
+  static void requestCancel() {
+    if (active != null) active.cancel();
+  }
 
   private final Handler main = new Handler(Looper.getMainLooper());
   private Transformer transformer;
-  private boolean cancelled;
-  /** This service instance has accepted its one export. */
-  private boolean working;
-  /** The clip that already had its second try. */
-  private int retried = -1;
+  private volatile boolean cancelled;
+  private boolean backgroundWork;
   private Uri source;
   private String baseName;
-  private List<Clip> clips;
+  private List<ClipDraft> clips;
+  private AudioData exportAudio;
+  private int outputWidth, outputHeight, failures;
+  private String firstFailure;
+  /** The clip that already had its second try. */
+  private int retried;
   private ShortStyle style;
   private boolean cap30;
+  private float sourceFps;
   private File temp;
   private long clipStartedAt;
-  private boolean needsAudio;
 
   /** Media time for the layers: the clip's start plus the time since its first frame. */
   private static final class ExportClock implements LayerRenderer.Clock {
@@ -84,96 +126,123 @@ public final class ExportService extends Service {
   public void onCreate() {
     super.onCreate();
     active = this;
-    getSystemService(NotificationManager.class)
-        .createNotificationChannel(
-            new NotificationChannel(CHANNEL, "تصدير الشورتات", NotificationManager.IMPORTANCE_LOW));
   }
 
   @Override
   public int onStartCommand(Intent intent, int flags, int startId) {
     if (intent == null) {
+      pendingAudio = null;
+      pendingClips = null;
+      status.starting = false;
       stopSelf();
       return START_NOT_STICKY;
     }
     if ("cancel".equals(intent.getAction())) {
-      cancel();
+      if (status.running) cancel();
+      else if (!status.starting) stopSelf(startId);
       return START_NOT_STICKY;
     }
-    // Not status.running: the editor sets that itself the moment it asks for an export.
-    if (working) return START_NOT_STICKY;
+    if (status.running) return START_NOT_STICKY;
+    exportAudio = pendingAudio;
+    pendingAudio = null;
     source = intent.getData();
-    clips = Clip.decode(intent.getLongArrayExtra("clips"));
-    if (source == null || clips.isEmpty()) {
-      status.running = false;
+    clips = pendingClips;
+    pendingClips = null;
+    if (source == null || clips == null || clips.isEmpty()) {
+      status.starting = false;
+      status.error = "ما وصل فيديو صالح للتصدير";
+      status.message = status.error;
       stopSelf();
       return START_NOT_STICKY;
     }
     baseName = intent.getStringExtra("name");
     cap30 = intent.getBooleanExtra("cap30", false);
-    style = ShortStyle.load(this);
-    style.outW = intent.getIntExtra("w", 1080);
-    style.outH = intent.getIntExtra("h", 1920);
-    style.layers = java.util.Collections.unmodifiableList(Layer.load(this));
-    style.layersVersion = 1;
-    needsAudio = false;
-    for (Layer l : style.layers) needsAudio |= l.type == Layer.WAVE;
+    sourceFps = intent.getFloatExtra("sourceFps", 30f);
     cancelled = false;
-    working = true;
+    failures = 0;
+    retried = -1;
+    firstFailure = null;
+    outputWidth = intent.getIntExtra("w", 1080);
+    outputHeight = intent.getIntExtra("h", 1920);
+    status.starting = false;
     status.running = true;
-    status.error = null;
-    status.outputs.clear();
-    status.total = clips.size();
-    status.index = 0;
-    status.percent = 0;
-    status.message = "جارٍ التجهيز…";
-    Notification n = notification(status.message, -1);
-    if (Build.VERSION.SDK_INT >= 35)
-      startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING);
-    else startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-    if (needsAudio) {
+    try {
+      getSystemService(NotificationManager.class)
+          .createNotificationChannel(
+              new NotificationChannel(CHANNEL, "تصدير الشورتات", NotificationManager.IMPORTANCE_LOW));
+      Notification n = notification(status.message, -1);
+      if (Build.VERSION.SDK_INT >= 35)
+        startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING);
+      else startForeground(NOTE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+    } catch (RuntimeException e) {
+      ErrorLog.record("Unable to promote export service", e);
+      finish(null, "تعذّر تشغيل خدمة التصدير (" + e.getClass().getSimpleName() + ")");
+      return START_NOT_STICKY;
+    }
+    boolean needsAudio = false;
+    for (ClipDraft draft : clips) {
+      for (Layer layer : draft.style.layers) needsAudio |= layer.type == Layer.WAVE;
+    }
+    if (needsAudio && exportAudio == null) {
       update("جارٍ تجهيز الصوت للموجات…");
       Uri src = source;
+      backgroundWork = true;
       new Thread(() -> {
+        AudioData decoded = null;
         try {
           long dur = Clip.Info.read(this, src).durationMs;
-          style.audio = AudioData.load(this, src, dur, new Highlights.Listener() {
+          decoded = AudioData.load(this, src, dur, new Highlights.Listener() {
             public void progress(float f) {}
             public boolean cancelled() { return cancelled; }
           });
-        } catch (Exception ignored) {
+        } catch (Exception | OutOfMemoryError e) {
+          if (!cancelled) ErrorLog.record("Unable to prepare audio for the waveform", e);
         }
-        main.post(this::next);
+        AudioData prepared = decoded;
+        main.post(() -> {
+          if (!status.running || active != this) return;
+          exportAudio = prepared;
+          backgroundWork = false;
+          next();
+        });
       }).start();
     } else next();
     return START_NOT_STICKY;
   }
 
   private void next() {
-    main.removeCallbacks(poll);
+    if (!status.running || active != this) return;
     if (cancelled) {
       finish("تم الإلغاء", null);
       return;
     }
     if (status.index >= clips.size()) {
-      finish(
-          clips.size() == 1 ? "تم حفظ الشورت في الاستديو" : "تم حفظ " + clips.size() + " شورتات في الاستديو",
-          null);
+      if (failures > 0) {
+        finish(null, "تم حفظ " + status.outputs.size() + " من " + clips.size() + " · " + firstFailure);
+      } else {
+        finish(clips.size() == 1 ? "تم حفظ الشورت في الاستديو"
+            : "تم حفظ " + clips.size() + " شورتات في الاستديو", null);
+      }
       return;
     }
-    Clip c = clips.get(status.index);
+    final int attempt = status.index;
+    ClipDraft draft = clips.get(attempt);
+    Clip c = draft.clip;
+    style = draft.style;
+    style.outW = outputWidth;
+    style.outH = outputHeight;
+    style.layersVersion = 1;
+    style.audio = exportAudio;
     style.clock = new ExportClock(c.startMs, style.speed);
     status.percent = 0;
     update("شورت " + (status.index + 1) + " من " + status.total + " · جارٍ البدء…");
     try {
       temp = new File(getCacheDir(), "short-" + UUID.randomUUID() + ".mp4");
-      float fps = 30;
-      try {
-        fps = Clip.Info.read(this, source).fps;
-      } catch (Exception ignored) {
-      }
-      fps *= style.speed;
+      float fps = sourceFps * style.speed;
       boolean high = !cap30 && fps > 40;
-      int bitrate = (int) Math.min(40_000_000L, (long) style.outW * style.outH * (high ? 7 : 5));
+      boolean uhd = style.outW == UHD_WIDTH;
+      int bitrate = (int) Math.min(uhd && high ? 56_000_000L : 40_000_000L,
+          (long) style.outW * style.outH * (high ? 7 : 5));
       transformer =
           new Transformer.Builder(this)
               .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -188,31 +257,43 @@ public final class ExportService extends Service {
                   new Transformer.Listener() {
                     @Override
                     public void onCompleted(Composition composition, ExportResult result) {
+                      if (!isCurrent(attempt)) return;
                       if (cancelled) {
                         finish("تم الإلغاء", null);
                         return;
                       }
-                      new Thread(() -> save(c)).start();
+                      main.removeCallbacks(poll);
+                      transformer = null;
+                      backgroundWork = true;
+                      status.percent = 98;
+                      update("جارٍ حفظ الشورت…");
+                      File encoded = temp;
+                      int index = status.index, total = status.total;
+                      int width = style.outW, height = style.outH;
+                      new Thread(() -> save(encoded, index, total, width, height)).start();
                     }
 
                     @Override
                     public void onError(
                         Composition composition, ExportResult result, ExportException e) {
-                      ErrorLog.record("Export clip " + (status.index + 1), e);
+                      if (!isCurrent(attempt)) return;
+                      transformer = null;
+                      ErrorLog.record("Encoding failed at " + style.outW + "x" + style.outH, e);
                       // A busy phone can leave the encoder stuck; a fresh start usually gets through.
-                      if (e.errorCode == ExportException.ERROR_CODE_MUXING_TIMEOUT && retried != status.index) {
-                        retried = status.index;
+                      if (e.errorCode == ExportException.ERROR_CODE_MUXING_TIMEOUT && retried != attempt && !cancelled) {
+                        retried = attempt;
+                        main.removeCallbacks(poll);
                         if (temp != null) temp.delete();
                         main.post(ExportService.this::next);
                         return;
                       }
-                      finish(null, "تعذّر التصدير على هذا الجهاز (" + e.getErrorCodeName() + ")");
+                      failClip(attempt, encodeError(uhd, e.getErrorCodeName()));
                     }
                   })
               .build();
       List<Effect> video = new ArrayList<>();
       if (style.speed != 1) video.add(new SpeedChangeEffect(style.speed));
-      if (cap30 && fps > 40) video.add(FrameDropEffect.createDefaultFrameDropEffect(30f));
+      if (cap30) video.add(new FrameRateLimit());
       else if (fps > 70) video.add(FrameDropEffect.createDefaultFrameDropEffect(60f));
       video.add(new ShortFrameEffect(style));
       List<AudioProcessor> sound = new ArrayList<>();
@@ -246,9 +327,9 @@ public final class ExportService extends Service {
       clipStartedAt = SystemClock.elapsedRealtime();
       transformer.start(composition, temp.getAbsolutePath());
       main.post(poll);
-    } catch (Exception e) {
-      ErrorLog.record("Export start", e);
-      finish(null, "تعذّر بدء التصدير: " + e.getMessage());
+    } catch (IOException | RuntimeException | OutOfMemoryError e) {
+      ErrorLog.record("Unable to configure or start the encoder", e);
+      failClip(attempt, encodeError(style.outW == UHD_WIDTH, e.getClass().getSimpleName()));
     }
   }
 
@@ -304,10 +385,26 @@ public final class ExportService extends Service {
     return left < 60 ? " · باقي " + Math.max(1, left) + " ث" : " · باقي " + (left / 60 + 1) + " د";
   }
 
+  private static String uhdError() {
+    return "تعذّر التصدير بدقة 4K. جرّب حتى 30 إطار/ث أو اختر 1440p.";
+  }
+
+  private static String encodeError(boolean uhd, String code) {
+    return (uhd ? uhdError() : "تعذّر التصدير على هذا الجهاز") + "\n(" + code + ")";
+  }
+
   /** Copies the finished file into Movies/ShortsMaker so it shows up in the gallery. */
-  private void save(Clip c) {
+  private void save(File encoded, int index, int total, int width, int height) {
     Uri output = null;
     try {
+      if (cancelled) throw new InterruptedIOException();
+      if (width == UHD_WIDTH) {
+        Clip.Info actual = Clip.Info.read(this, Uri.fromFile(encoded));
+        if (actual.width != width || actual.height != height) {
+          main.post(() -> failClip(index, uhdError()));
+          return;
+        }
+      }
       String clean =
           (baseName == null ? "Video" : baseName)
               .replaceAll("\\.[^.]+$", "")
@@ -316,7 +413,7 @@ public final class ExportService extends Service {
       String name =
           clean
               + "_short"
-              + (status.total > 1 ? (status.index + 1) : "")
+              + (total > 1 ? (index + 1) : "")
               + "_"
               + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date())
               + ".mp4";
@@ -327,65 +424,125 @@ public final class ExportService extends Service {
       v.put(MediaStore.Video.Media.IS_PENDING, 1);
       output = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
       if (output == null) throw new IOException("تعذّر إنشاء الملف");
-      try (InputStream in = new FileInputStream(temp);
+      try (InputStream in = new FileInputStream(encoded);
           OutputStream out = getContentResolver().openOutputStream(output, "w")) {
         byte[] buf = new byte[1 << 20];
         int n;
-        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        while ((n = in.read(buf)) != -1) {
+          if (cancelled) throw new InterruptedIOException();
+          out.write(buf, 0, n);
+        }
       }
+      if (cancelled) throw new InterruptedIOException();
       ContentValues ready = new ContentValues();
       ready.put(MediaStore.Video.Media.IS_PENDING, 0);
       getContentResolver().update(output, ready, null, null);
       Uri done = output;
       main.post(
           () -> {
-            temp.delete();
+            if (!isCurrent(index)) return;
+            backgroundWork = false;
+            encoded.delete();
             status.outputs.add(done);
             status.index++;
             next();
           });
     } catch (Exception e) {
-      ErrorLog.record("Export save", e);
       if (output != null)
         try {
           getContentResolver().delete(output, null, null);
         } catch (Exception ignored) {
         }
-      main.post(() -> finish(null, "تعذّر حفظ الشورت: " + e.getMessage()));
+      main.post(() -> failClip(index, "تعذّر حفظ الشورت: " + e.getMessage()));
     }
+  }
+
+  private boolean isCurrent(int index) {
+    return status.running && active == this && status.index == index;
+  }
+
+  private void failClip(int index, String error) {
+    if (!isCurrent(index)) return;
+    if (cancelled) {
+      finish("تم الإلغاء", null);
+      return;
+    }
+    main.removeCallbacks(poll);
+    backgroundWork = false;
+    if (firstFailure == null) firstFailure = "المقطع " + (index + 1) + " · " + error;
+    failures++;
+    status.index++;
+    stopEncoder();
+    if (temp != null) temp.delete();
+    main.post(this::next);
   }
 
   private void update(String text) {
     status.message = text;
-    postNotification(NOTE, notification(text, status.percent));
+    try {
+      postNotification(NOTE, notification(text, status.percent));
+    } catch (RuntimeException e) {
+      ErrorLog.record("Unable to update the export notification", e);
+    }
   }
 
   private void finish(String message, String error) {
-    if (!status.running) return;
+    if (!status.running || active != this) return;
+    if (cancelled) {
+      message = "تم الإلغاء";
+      error = null;
+    }
+    status.completed = !cancelled && error == null;
+    status.cancelling = false;
     status.running = false;
     status.error = error;
     status.message = error != null ? error : message;
+    backgroundWork = false;
+    stopEncoder();
+    clips = null;
+    style = null;
+    exportAudio = null;
     main.removeCallbacks(poll);
     if (temp != null) temp.delete();
-    stopForeground(STOP_FOREGROUND_REMOVE);
-    if (!cancelled) {
-      Notification.Builder b =
-          new Notification.Builder(this, CHANNEL)
-              .setSmallIcon(android.R.drawable.stat_sys_download_done)
-              .setContentTitle(error != null ? "ما اكتمل التصدير" : "الشورتات جاهزة")
-              .setContentText(status.message)
-              .setAutoCancel(true)
-              .setContentIntent(openApp());
-      postNotification(NOTE_DONE, b.build());
+    try {
+      stopForeground(STOP_FOREGROUND_REMOVE);
+      if (!cancelled) {
+        Notification.Builder b =
+            new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle(error != null ? "ما اكتمل التصدير" : "الشورتات جاهزة")
+                .setContentText(status.message)
+                .setAutoCancel(true)
+                .setContentIntent(openApp());
+        postNotification(NOTE_DONE, b.build());
+      }
+    } catch (RuntimeException e) {
+      ErrorLog.record("Unable to finish the export notification", e);
+    } finally {
+      stopSelf();
     }
-    stopSelf();
   }
 
   private void cancel() {
-    if (!status.running) return;
+    if (!status.running || cancelled) return;
     cancelled = true;
-    if (transformer != null) transformer.cancel();
+    if (backgroundWork) {
+      status.cancelling = true;
+      update("جارٍ إلغاء التصدير…");
+      return;
+    }
     finish("تم الإلغاء", null);
+  }
+
+  private void stopEncoder() {
+    Transformer current = transformer;
+    transformer = null;
+    if (current == null) return;
+    try {
+      current.cancel();
+    } catch (RuntimeException e) {
+      ErrorLog.record("Unable to release the encoder", e);
+    }
   }
 
   private PendingIntent openApp() {
@@ -421,17 +578,21 @@ public final class ExportService extends Service {
   @Override
   public void onTimeout(int startId, int fgsType) {
     cancel();
+    if (status.running) finish("تم الإلغاء", null);
   }
 
   @Override
   public void onDestroy() {
-    if (active == this) active = null;
     main.removeCallbacksAndMessages(null);
-    if (status.running) {
+    if (active == this && status.running) {
       cancelled = true;
-      if (transformer != null) transformer.cancel();
+      stopEncoder();
       status.running = false;
+      status.cancelling = false;
+      status.error = "توقّف التصدير";
+      status.message = status.error;
     }
+    if (active == this) active = null;
     super.onDestroy();
   }
 }

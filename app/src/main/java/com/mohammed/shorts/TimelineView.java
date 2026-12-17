@@ -6,13 +6,14 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.ViewConfiguration;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Thumbnail strip with a draggable selection. It zooms around the selection so the handles are
- * always big; drag a handle to change the length, drag inside to move the part, tap/drag outside to
- * scrub, pinch to zoom. Time always flows left to right, also in the Arabic layout.
+ * always big; drag a handle to trim or drag inside to move the part. Tap anywhere to seek, or drag
+ * the playhead or ruler to scrub. Time always flows left to right, also in the Arabic layout.
  */
 final class TimelineView extends View {
   interface Listener {
@@ -26,6 +27,9 @@ final class TimelineView extends View {
   }
 
   static final long MIN_MS = 1000, MAX_MS = 180_000;
+  private static final int STRIP_TOP_DP = 24, STRIP_BOTTOM_DP = 78;
+
+  enum DragTarget { NONE, START, END, SELECTION, PLAYHEAD }
 
   private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
   private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -33,6 +37,7 @@ final class TimelineView extends View {
   private final Path clip = new Path();
   private final ScaleGestureDetector scale;
   private final float d;
+  private final int touchSlop;
 
   private Listener listener;
   private long duration = 1, start = 0, end = 1, playhead = 0;
@@ -43,14 +48,16 @@ final class TimelineView extends View {
   private float[] heat;
   private List<Clip> suggestions = new ArrayList<>(), queued = new ArrayList<>();
   private int activeHandle = 0; // 0 start, 1 end
-  private int dragMode = 0; // 1 start, 2 end, 3 move, 4 scrub
-  private float downX;
+  private DragTarget dragTarget = DragTarget.NONE;
+  private boolean selectionDragged, scrubbing;
+  private float downX, scrubOffset;
   private long downStart, downEnd;
   private boolean scaling;
 
   TimelineView(Context c) {
     super(c);
     d = c.getResources().getDisplayMetrics().density;
+    touchSlop = ViewConfiguration.get(c).getScaledTouchSlop();
     setLayoutDirection(LAYOUT_DIRECTION_LTR);
     frame.setStyle(Paint.Style.STROKE);
     frame.setStrokeWidth(3 * d);
@@ -134,7 +141,23 @@ final class TimelineView extends View {
   }
 
   void setPlayhead(long ms) {
+    if (scrubbing || playhead == ms) return;
     playhead = ms;
+    invalidate();
+  }
+
+  long playhead() {
+    return playhead;
+  }
+
+  boolean isScrubbing() {
+    return scrubbing;
+  }
+
+  private void scrubTo(long ms, boolean finished) {
+    scrubbing = !finished;
+    playhead = ms;
+    if (listener != null) listener.seek(ms, finished);
     invalidate();
   }
 
@@ -208,9 +231,13 @@ final class TimelineView extends View {
     return Math.max(0, Math.min(duration, viewStart + (long) (f * (viewEnd - viewStart))));
   }
 
+  private long scrubTimeAt(float px) {
+    return timeAt(Math.max(pad(), Math.min(getWidth() - pad(), px + scrubOffset)));
+  }
+
   @Override
   protected void onMeasure(int w, int h) {
-    setMeasuredDimension(MeasureSpec.getSize(w), (int) (96 * d));
+    setMeasuredDimension(MeasureSpec.getSize(w), (int) (102 * d));
   }
 
   private void drawThumbs(Canvas c, Bitmap[] set, long from, long to, float top, float bottom, float left, float right) {
@@ -235,7 +262,7 @@ final class TimelineView extends View {
   @Override
   protected void onDraw(Canvas c) {
     float w = getWidth();
-    float top = 10 * d, bottom = 74 * d, r = 12 * d;
+    float top = STRIP_TOP_DP * d, bottom = STRIP_BOTTOM_DP * d, r = 12 * d;
     float left = pad(), right = w - pad();
 
     paint.setShader(null);
@@ -302,8 +329,9 @@ final class TimelineView extends View {
     float px = x(playhead);
     if (px >= left - 1 && px <= right + 1) {
       paint.setColor(0xffffffff);
-      c.drawRect(px - d, top - 6 * d, px + d, bottom + 4 * d, paint);
-      c.drawCircle(px, top - 6 * d, 4 * d, paint);
+      c.drawRect(px - d, top - 7 * d, px + d, bottom + 4 * d, paint);
+      tmp.set(px - 8 * d, 3 * d, px + 8 * d, top - 4 * d);
+      c.drawRoundRect(tmp, 5 * d, 5 * d, paint);
     }
   }
 
@@ -329,13 +357,32 @@ final class TimelineView extends View {
         | (int) (ab + (bb - ab) * t);
   }
 
+  static DragTarget targetAt(float x, float y, float startX, float endX, float playheadX,
+      float left, float right, float density) {
+    if (y < STRIP_TOP_DP * density || y > STRIP_BOTTOM_DP * density) return DragTarget.PLAYHEAD;
+    boolean playheadVisible = playheadX >= left && playheadX <= right;
+    float distanceToPlayhead = Math.abs(x - playheadX);
+    if (playheadVisible && distanceToPlayhead <= 4 * density) return DragTarget.PLAYHEAD;
+    // The trim handles extend outward, leaving the playhead available on the selection boundary.
+    float trimHit = 24 * density;
+    if (x < startX && x >= startX - trimHit) return DragTarget.START;
+    if (x > endX && x <= endX + trimHit) return DragTarget.END;
+    if (playheadVisible && distanceToPlayhead <= 18 * density) {
+      return DragTarget.PLAYHEAD;
+    }
+    return x >= startX && x <= endX ? DragTarget.SELECTION : DragTarget.PLAYHEAD;
+  }
+
   @Override
   public boolean onTouchEvent(MotionEvent e) {
     scale.onTouchEvent(e);
     if (e.getPointerCount() > 1 || scaling) {
-      if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL)
+      if (e.getActionMasked() == MotionEvent.ACTION_UP || e.getActionMasked() == MotionEvent.ACTION_CANCEL) {
         scaling = false;
-      dragMode = 0;
+        getParent().requestDisallowInterceptTouchEvent(false);
+      }
+      if (scrubbing) scrubTo(playhead, true);
+      dragTarget = DragTarget.NONE;
       return true;
     }
     float ex = e.getX();
@@ -345,23 +392,23 @@ final class TimelineView extends View {
         downX = ex;
         downStart = start;
         downEnd = end;
-        float sx = x(start), exx = x(end), grab = 32 * d;
-        float ds = Math.abs(ex - (sx - 7 * d)), de = Math.abs(ex - (exx + 7 * d));
-        if (ds < grab && ds <= de) dragMode = 1;
-        else if (de < grab) dragMode = 2;
-        else if (ex > sx && ex < exx) dragMode = 3;
-        else dragMode = 4;
-        if (dragMode == 1 || dragMode == 2) {
-          activeHandle = dragMode - 1;
+        selectionDragged = false;
+        float ph = x(playhead), left = pad(), right = getWidth() - pad();
+        dragTarget = targetAt(ex, e.getY(), x(start), x(end), ph, left, right, d);
+        if (dragTarget == DragTarget.START || dragTarget == DragTarget.END) {
+          activeHandle = dragTarget == DragTarget.START ? 0 : 1;
           if (listener != null) listener.handleTouched(activeHandle, false);
           performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         }
-        if (dragMode == 4 && listener != null) listener.seek(timeAt(ex), false);
+        if (dragTarget == DragTarget.PLAYHEAD) {
+          scrubOffset = ph >= left && ph <= right && Math.abs(ph - ex) <= 18 * d ? ph - ex : 0;
+          scrubTo(scrubTimeAt(ex), false);
+        }
         invalidate();
         return true;
       case MotionEvent.ACTION_MOVE:
         long dt = (long) ((ex - downX) / Math.max(1f, getWidth() - 2 * pad()) * (viewEnd - viewStart));
-        if (dragMode == 1) {
+        if (dragTarget == DragTarget.START) {
           start = Math.max(0, Math.min(downStart + dt, end - MIN_MS));
           start = Math.max(start, end - MAX_MS);
           notifySel(false);
@@ -369,7 +416,7 @@ final class TimelineView extends View {
             listener.seek(start, false);
             listener.handleTouched(0, false);
           }
-        } else if (dragMode == 2) {
+        } else if (dragTarget == DragTarget.END) {
           end = Math.min(duration, Math.max(downEnd + dt, start + MIN_MS));
           end = Math.min(end, start + MAX_MS);
           notifySel(false);
@@ -377,16 +424,18 @@ final class TimelineView extends View {
             listener.seek(end, false);
             listener.handleTouched(1, false);
           }
-        } else if (dragMode == 3) {
+        } else if (dragTarget == DragTarget.SELECTION) {
+          if (!selectionDragged && Math.abs(ex - downX) < touchSlop) return true;
+          selectionDragged = true;
           long len = downEnd - downStart;
           start = Math.max(0, Math.min(duration - len, downStart + dt));
           end = start + len;
           notifySel(false);
           if (listener != null) listener.seek(start, false);
-        } else if (dragMode == 4) {
-          if (listener != null) listener.seek(timeAt(ex), false);
+        } else if (dragTarget == DragTarget.PLAYHEAD) {
+          scrubTo(scrubTimeAt(ex), false);
         }
-        if (dragMode >= 1 && dragMode <= 3 && viewEnd - viewStart < duration) {
+        if (dragTarget != DragTarget.PLAYHEAD && dragTarget != DragTarget.NONE && viewEnd - viewStart < duration) {
           long span = viewEnd - viewStart;
           if (ex < pad() * 1.4f) setView(viewStart - span / 50, span);
           else if (ex > getWidth() - pad() * 1.4f) setView(viewStart + span / 50, span);
@@ -395,15 +444,20 @@ final class TimelineView extends View {
         return true;
       case MotionEvent.ACTION_UP:
       case MotionEvent.ACTION_CANCEL:
-        if (dragMode >= 1 && dragMode <= 3) notifySel(true);
-        if (listener != null) {
-          if (dragMode == 4) listener.seek(timeAt(ex), true);
-          if (dragMode == 1) listener.seek(start, true);
-          if (dragMode == 2) listener.seek(end, true);
-          if (dragMode == 3) listener.seek(start, true);
-          if (dragMode == 1 || dragMode == 2) listener.handleTouched(activeHandle, true);
+        boolean cancelled = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
+        if (dragTarget == DragTarget.PLAYHEAD) {
+          scrubTo(cancelled ? playhead : scrubTimeAt(ex), true);
+        } else if (dragTarget == DragTarget.SELECTION && !selectionDragged) {
+          if (!cancelled) scrubTo(timeAt(ex), true);
+        } else if (dragTarget != DragTarget.NONE) {
+          notifySel(true);
+          if (listener != null) {
+            listener.seek(dragTarget == DragTarget.END ? end : start, true);
+            if (dragTarget != DragTarget.SELECTION) listener.handleTouched(activeHandle, true);
+          }
         }
-        dragMode = 0;
+        getParent().requestDisallowInterceptTouchEvent(false);
+        dragTarget = DragTarget.NONE;
         return true;
     }
     return super.onTouchEvent(e);
@@ -415,26 +469,17 @@ final class TimelineView extends View {
 
   /** Thin bar for the whole video: where you are, what is selected, where it gets interesting. */
   static final class Overview extends View {
-    interface Jump {
-      void jump(long ms, boolean finished);
-    }
-
     private final TimelineView t;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF r = new RectF();
     private final Path clip = new Path();
     private final float d;
-    private Jump jump;
 
     Overview(Context c, TimelineView timeline) {
       super(c);
       t = timeline;
       d = c.getResources().getDisplayMetrics().density;
       setLayoutDirection(LAYOUT_DIRECTION_LTR);
-    }
-
-    void setJump(Jump j) {
-      jump = j;
     }
 
     @Override
@@ -513,12 +558,19 @@ final class TimelineView extends View {
       switch (e.getActionMasked()) {
         case MotionEvent.ACTION_DOWN:
           getParent().requestDisallowInterceptTouchEvent(true);
+          // A tap and a drag both seek immediately.
         case MotionEvent.ACTION_MOVE:
-          if (jump != null) jump.jump(ms, false);
+          t.centerOn(ms);
+          t.scrubTo(ms, false);
+          invalidate();
           return true;
         case MotionEvent.ACTION_UP:
         case MotionEvent.ACTION_CANCEL:
-          if (jump != null) jump.jump(ms, true);
+          if (e.getActionMasked() == MotionEvent.ACTION_CANCEL) ms = t.playhead;
+          t.centerOn(ms);
+          t.scrubTo(ms, true);
+          invalidate();
+          getParent().requestDisallowInterceptTouchEvent(false);
           return true;
       }
       return true;

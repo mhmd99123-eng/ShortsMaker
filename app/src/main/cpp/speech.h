@@ -147,9 +147,10 @@ inline void transcribe(const std::string &model, const float *pcm, size_t count,
         auto p = whisper_context_default_params();
         p.use_gpu = false;
         // Word times come from the model's own attention (DTW); flash attention hides it.
-        const bool turbo = model.find("large-v3-turbo") != std::string::npos, small = model.find("small") != std::string::npos;
-        p.dtw_token_timestamps = turbo || small;
-        p.dtw_aheads_preset = turbo ? WHISPER_AHEADS_LARGE_V3_TURBO : WHISPER_AHEADS_SMALL;
+        const bool turbo = model.find("large-v3-turbo") != std::string::npos, small = model.find("small") != std::string::npos,
+                   tiny = model.find("tiny") != std::string::npos;
+        p.dtw_token_timestamps = turbo || small || tiny;
+        p.dtw_aheads_preset = turbo ? WHISPER_AHEADS_LARGE_V3_TURBO : tiny ? WHISPER_AHEADS_TINY : WHISPER_AHEADS_SMALL;
         p.flash_attn = !p.dtw_token_timestamps;
         whisper.reset(whisper_init_from_file_with_params(model.c_str(), p));
     }
