@@ -10,7 +10,10 @@ import android.provider.MediaStore;
 import androidx.media3.common.Effect;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.audio.SonicAudioProcessor;
 import androidx.media3.effect.FrameDropEffect;
+import androidx.media3.effect.SpeedChangeEffect;
 import androidx.media3.transformer.*;
 import java.io.*;
 import java.text.SimpleDateFormat;
@@ -37,6 +40,10 @@ public final class ExportService extends Service {
   private final Handler main = new Handler(Looper.getMainLooper());
   private Transformer transformer;
   private boolean cancelled;
+  /** This service instance has accepted its one export. */
+  private boolean working;
+  /** The clip that already had its second try. */
+  private int retried = -1;
   private Uri source;
   private String baseName;
   private List<Clip> clips;
@@ -49,15 +56,18 @@ public final class ExportService extends Service {
   /** Media time for the layers: the clip's start plus the time since its first frame. */
   private static final class ExportClock implements LayerRenderer.Clock {
     private final long clipStart;
+    private final float speed;
     private long firstPts = -1;
 
-    ExportClock(long clipStart) {
+    ExportClock(long clipStart, float speed) {
       this.clipStart = clipStart;
+      this.speed = speed;
     }
 
     public synchronized long mediaMs(long pts) {
       if (firstPts < 0) firstPts = pts;
-      return clipStart + Math.max(0, pts - firstPts) / 1000;
+      // Frames arrive already sped up; layers follow the source video.
+      return clipStart + (long) (Math.max(0, pts - firstPts) * (double) speed / 1000);
     }
 
     public long clipStartMs() {
@@ -89,10 +99,12 @@ public final class ExportService extends Service {
       cancel();
       return START_NOT_STICKY;
     }
-    if (status.running) return START_NOT_STICKY;
+    // Not status.running: the editor sets that itself the moment it asks for an export.
+    if (working) return START_NOT_STICKY;
     source = intent.getData();
     clips = Clip.decode(intent.getLongArrayExtra("clips"));
     if (source == null || clips.isEmpty()) {
+      status.running = false;
       stopSelf();
       return START_NOT_STICKY;
     }
@@ -106,6 +118,7 @@ public final class ExportService extends Service {
     needsAudio = false;
     for (Layer l : style.layers) needsAudio |= l.type == Layer.WAVE;
     cancelled = false;
+    working = true;
     status.running = true;
     status.error = null;
     status.outputs.clear();
@@ -136,6 +149,7 @@ public final class ExportService extends Service {
   }
 
   private void next() {
+    main.removeCallbacks(poll);
     if (cancelled) {
       finish("تم الإلغاء", null);
       return;
@@ -147,7 +161,7 @@ public final class ExportService extends Service {
       return;
     }
     Clip c = clips.get(status.index);
-    style.clock = new ExportClock(c.startMs);
+    style.clock = new ExportClock(c.startMs, style.speed);
     status.percent = 0;
     update("شورت " + (status.index + 1) + " من " + status.total + " · جارٍ البدء…");
     try {
@@ -157,6 +171,7 @@ public final class ExportService extends Service {
         fps = Clip.Info.read(this, source).fps;
       } catch (Exception ignored) {
       }
+      fps *= style.speed;
       boolean high = !cap30 && fps > 40;
       int bitrate = (int) Math.min(40_000_000L, (long) style.outW * style.outH * (high ? 7 : 5));
       transformer =
@@ -184,13 +199,29 @@ public final class ExportService extends Service {
                     public void onError(
                         Composition composition, ExportResult result, ExportException e) {
                       ErrorLog.record("Export clip " + (status.index + 1), e);
+                      // A busy phone can leave the encoder stuck; a fresh start usually gets through.
+                      if (e.errorCode == ExportException.ERROR_CODE_MUXING_TIMEOUT && retried != status.index) {
+                        retried = status.index;
+                        if (temp != null) temp.delete();
+                        main.post(ExportService.this::next);
+                        return;
+                      }
                       finish(null, "تعذّر التصدير على هذا الجهاز (" + e.getErrorCodeName() + ")");
                     }
                   })
               .build();
       List<Effect> video = new ArrayList<>();
+      if (style.speed != 1) video.add(new SpeedChangeEffect(style.speed));
       if (cap30 && fps > 40) video.add(FrameDropEffect.createDefaultFrameDropEffect(30f));
+      else if (fps > 70) video.add(FrameDropEffect.createDefaultFrameDropEffect(60f));
       video.add(new ShortFrameEffect(style));
+      List<AudioProcessor> sound = new ArrayList<>();
+      if (style.speed != 1) {
+        SonicAudioProcessor tempo = new SonicAudioProcessor();
+        tempo.setSpeed(style.speed);
+        sound.add(tempo);
+      }
+      if (style.videoVolume != 1) sound.add(new VolumeProcessor(style.videoVolume));
       MediaItem item =
           new MediaItem.Builder()
               .setUri(source)
@@ -202,11 +233,14 @@ public final class ExportService extends Service {
               .build();
       EditedMediaItem edited =
           new EditedMediaItem.Builder(item)
-              .setEffects(new Effects(Collections.emptyList(), video))
+              .setRemoveAudio(style.videoVolume <= 0)
+              .setEffects(new Effects(sound, video))
               .build();
+      List<EditedMediaItemSequence> sequences = new ArrayList<>();
+      sequences.add(new EditedMediaItemSequence.Builder(Collections.singletonList(edited)).build());
+      if (hasMusic()) sequences.add(musicFor((long) (c.length() * 1000 / style.speed)));
       Composition composition =
-          new Composition.Builder(
-                  new EditedMediaItemSequence.Builder(Collections.singletonList(edited)).build())
+          new Composition.Builder(sequences)
               .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
               .build();
       clipStartedAt = SystemClock.elapsedRealtime();
@@ -216,6 +250,36 @@ public final class ExportService extends Service {
       ErrorLog.record("Export start", e);
       finish(null, "تعذّر بدء التصدير: " + e.getMessage());
     }
+  }
+
+  private boolean hasMusic() {
+    return !style.music.isEmpty() && style.musicVolume > 0 && new File(style.music).exists();
+  }
+
+  /** The music repeated and cut to exactly the length of the Short. */
+  private EditedMediaItemSequence musicFor(long totalUs) throws IOException {
+    long fileUs;
+    android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+    try {
+      r.setDataSource(style.music);
+      fileUs = Long.parseLong(r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)) * 1000;
+    } finally {
+      r.release();
+    }
+    if (fileUs < 500_000) throw new IOException("ملف الموسيقى قصير جدًا");
+    EditedMediaItemSequence.Builder sequence = new EditedMediaItemSequence.Builder(Collections.emptyList());
+    for (long at = 0; totalUs - at > 50_000; at += fileUs) {
+      MediaItem.ClippingConfiguration part =
+          new MediaItem.ClippingConfiguration.Builder().setEndPositionUs(Math.min(fileUs, totalUs - at)).build();
+      sequence.addItem(
+          new EditedMediaItem.Builder(
+                  new MediaItem.Builder().setUri(Uri.fromFile(new File(style.music))).setClippingConfiguration(part).build())
+              .setRemoveVideo(true)
+              .setEffects(
+                  new Effects(Collections.singletonList(new VolumeProcessor(style.musicVolume)), Collections.emptyList()))
+              .build());
+    }
+    return sequence.build();
   }
 
   private final Runnable poll =

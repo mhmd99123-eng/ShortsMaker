@@ -24,14 +24,22 @@ final class LayerTextures {
   final LayerRenderer renderer = new LayerRenderer();
   int below = -1, moving = -1, above = -1;
   boolean belowOn, movingOn, aboveOn;
-  private int w, h, version = -1;
+  private int w, h, version = -1, shown;
   private Bitmap full, dynBmp;
   private Canvas fullCanvas, dynCanvas;
   private Rect lastRegion;
 
-  void update(List<Layer> layers, int version, int W, int H, long media, long clipMs, AudioData audio)
+  /** {@code clipMs}: time in the finished Short, which layers with their own timing follow. */
+  void update(List<Layer> all, int version, int W, int H, long media, long clipMs, AudioData audio)
       throws GlUtil.GlException {
     if (full == null || W != w || H != h) init(W, H);
+    List<Layer> layers = new java.util.ArrayList<>();
+    int set = 1;
+    for (Layer l : all) {
+      boolean on = l.visibleAt(clipMs);
+      if (on) layers.add(l);
+      set = set * 31 + (on ? 1 : 0);
+    }
     int first = -1, last = -1;
     for (int i = 0; i < layers.size(); i++)
       if (layers.get(i).animated()) {
@@ -42,13 +50,15 @@ final class LayerTextures {
     List<Layer> ml = first < 0 ? layers.subList(0, 0) : layers.subList(first, last + 1);
     List<Layer> al = first < 0 ? layers.subList(0, 0) : layers.subList(last + 1, layers.size());
 
-    if (version != this.version) {
+    if (version != this.version || set != shown) {
       this.version = version;
+      shown = set;
       belowOn = drawStatic(bl, below, media, clipMs, audio, belowOn);
       aboveOn = drawStatic(al, above, media, clipMs, audio, aboveOn);
     }
 
     if (!ml.isEmpty()) {
+      renderer.now = media;
       Rect cur = bounds(ml);
       Rect region = new Rect(cur);
       if (lastRegion != null && !lastRegion.equals(cur)) region.union(lastRegion);

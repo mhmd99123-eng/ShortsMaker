@@ -37,6 +37,12 @@ final class ShortStyle {
   volatile float markX = .2f, markY = .075f;
   volatile float markOpacity = .9f;
 
+  /** Playback speed of the whole part. Sound keeps its natural pitch. */
+  volatile float speed = 1f;
+  /** Background music copied into the app ("" = none) and how loud each sound is, 0…1. */
+  volatile String music = "", musicName = "";
+  volatile float musicVolume = .25f, videoVolume = 1f;
+
   /** Layers on top (immutable list; replaced as a whole when something changes). */
   volatile java.util.List<Layer> layers = java.util.Collections.emptyList();
   /** Bumped on every layer edit so the renderer knows to redraw. */
@@ -64,6 +70,11 @@ final class ShortStyle {
     s.markX = markX;
     s.markY = markY;
     s.markOpacity = markOpacity;
+    s.speed = speed;
+    s.music = music;
+    s.musicName = musicName;
+    s.musicVolume = musicVolume;
+    s.videoVolume = videoVolume;
     s.layers = layers;
     s.layersVersion = layersVersion;
     s.audio = audio;
@@ -108,6 +119,11 @@ final class ShortStyle {
     s.markX = p.getFloat("markX", s.markX);
     s.markY = p.getFloat("markY", s.markY);
     s.markOpacity = p.getFloat("markOpacity", s.markOpacity);
+    s.speed = p.getFloat("speed", s.speed);
+    s.music = p.getString("music", s.music);
+    s.musicName = p.getString("musicName", s.musicName);
+    s.musicVolume = p.getFloat("musicVolume", s.musicVolume);
+    s.videoVolume = p.getFloat("videoVolume", s.videoVolume);
     return s;
   }
 
@@ -130,17 +146,34 @@ final class ShortStyle {
         .putFloat("markX", markX)
         .putFloat("markY", markY)
         .putFloat("markOpacity", markOpacity)
+        .putFloat("speed", speed)
+        .putString("music", music)
+        .putString("musicName", musicName)
+        .putFloat("musicVolume", musicVolume)
+        .putFloat("videoVolume", videoVolume)
         .apply();
   }
 
-  /** Look + channel name as JSON, for undo/redo. */
+  /** Speed and music are chosen per video. */
+  void resetSound() {
+    ShortStyle d = new ShortStyle();
+    speed = d.speed;
+    music = d.music;
+    musicName = d.musicName;
+    musicVolume = d.musicVolume;
+    videoVolume = d.videoVolume;
+  }
+
+  /** Everything except the layers as JSON, for undo/redo and templates. */
   org.json.JSONObject lookJson() {
     try {
       return new org.json.JSONObject()
           .put("blur", blur).put("dim", dim).put("saturation", saturation).put("zoom", zoom)
           .put("offsetY", offsetY).put("offsetX", offsetX).put("radius", radius).put("shadow", shadow)
           .put("bgMode", bgMode).put("bgColor", bgColor).put("markOn", markOn).put("markText", markText)
-          .put("markSize", markSize).put("markX", markX).put("markY", markY).put("markOpacity", markOpacity);
+          .put("markSize", markSize).put("markX", markX).put("markY", markY).put("markOpacity", markOpacity)
+          .put("speed", speed).put("music", music).put("musicName", musicName)
+          .put("musicVolume", musicVolume).put("videoVolume", videoVolume);
     } catch (org.json.JSONException e) {
       return new org.json.JSONObject();
     }
@@ -163,6 +196,11 @@ final class ShortStyle {
     markX = (float) o.optDouble("markX", markX);
     markY = (float) o.optDouble("markY", markY);
     markOpacity = (float) o.optDouble("markOpacity", markOpacity);
+    speed = (float) o.optDouble("speed", speed);
+    music = o.optString("music", music);
+    musicName = o.optString("musicName", musicName);
+    musicVolume = (float) o.optDouble("musicVolume", musicVolume);
+    videoVolume = (float) o.optDouble("videoVolume", videoVolume);
   }
 
   /** The channel name rendered as an image; its pixel size is the name's size on the frame. */

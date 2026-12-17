@@ -504,6 +504,20 @@ final class Ui {
           c.drawLine(16, 7.5f, 16, 16.5f, paint);
           c.drawLine(20, 10.5f, 20, 13.5f, paint);
           break;
+        case "speech":
+          c.drawRoundRect(3, 5, 21, 19, 3, 3, paint);
+          c.drawLine(7, 11, 12, 11, paint);
+          c.drawLine(15, 11, 17, 11, paint);
+          c.drawLine(7, 15, 9, 15, paint);
+          c.drawLine(12, 15, 17, 15, paint);
+          break;
+        case "music":
+          c.drawCircle(7.5f, 17.5f, 2.8f, paint);
+          c.drawCircle(17, 15.5f, 2.8f, paint);
+          c.drawLine(10.3f, 17.5f, 10.3f, 6, paint);
+          c.drawLine(19.8f, 15.5f, 19.8f, 4, paint);
+          c.drawLine(10.3f, 6, 19.8f, 4, paint);
+          break;
         case "smile":
           c.drawCircle(12, 12, 8.5f, paint);
           c.drawArc(8, 9, 16, 16.5f, 20, 140, false, paint);

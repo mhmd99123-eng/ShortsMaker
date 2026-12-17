@@ -250,7 +250,7 @@ final class ShortFrameEffect implements GlEffect {
           LayerRenderer.Clock clock = style.clock;
           long media = clock == null ? presentationTimeUs / 1000 : clock.mediaMs(presentationTimeUs);
           long clipStart = clock == null ? 0 : clock.clipStartMs();
-          layerTex.update(layers, style.layersVersion, outW, outH, media, media - clipStart, style.audio);
+          layerTex.update(layers, style.layersVersion, outW, outH, media, (long) ((media - clipStart) / style.speed), style.audio);
         }
 
         GlUtil.focusFramebufferUsingCurrentContext(target[0], outW, outH);
