@@ -31,6 +31,7 @@ jobs:
           s=s.replace('    if (!Arrays.asList(Build.SUPPORTED_ABIS).contains("arm64-v8a")) return false;\n','').replace('      if (!cpu.contains("asimddp") || !cpu.contains("i8mm")) return false;\n','')
           open(p,'w').write(s)
           P
+          sed -i 's/^  static ExportService active;/  static ExportService active;\n  static { androidx.media3.effect.DebugTraceUtil.enableTracing = true; }/' app/src/main/java/com/mohammed/shorts/ExportService.java
           set -o pipefail; chmod +x gradlew; ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease 2>&1 | tail -60
       - uses: reactivecircus/android-emulator-runner@v2
         with:

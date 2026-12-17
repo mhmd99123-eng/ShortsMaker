@@ -45,14 +45,13 @@ def export(tag,speed,music,caps):
     open('/tmp/style.xml','w').write(x); adb('push','/tmp/style.xml',f'{D}/shared_prefs/style.xml')
     json.dump(CAP if caps else [],open('/tmp/layers.json','w'),ensure_ascii=False); adb('push','/tmp/layers.json',f'{D}/files/layers.json')
     sh(f'chown -R {own}:{own} {D}/files {D}/shared_prefs; chmod 660 {D}/shared_prefs/*; restorecon -R {D}')
-    launch(); tap('تصدير'); tap('720p'); tap('صدّر الحين'); t0=time.time(); seen=[]; dumped=False; end='TIMEOUT'
-    while time.time()-t0<240:
-        time.sleep(4); ns=[x for x,_ in nodes()]; m=[x for x in ns if 'شورت 1' in x or 'تعذّر' in x or 'تم حفظ' in x]
-        if not m: continue
-        p=re.sub(' · باقي.*','',m[0]); seen.append(p)
-        if not dumped and len(seen)>3 and seen[-1]==seen[-2]==seen[-3] and '1 من' in p: sh(f'kill -3 $(pidof {PKG})'); dumped=True
-        if 'تم حفظ' in p or 'تعذّر' in p: end=p; break
-    print('RESULT',tag,round(time.time()-t0),end,'|',seen[:4],flush=True)
-for k in range(2):
-    export(f'plain{k}',1.0,False,False); export(f'speed{k}',1.5,False,False); export(f'music{k}',1.0,True,False); export(f'caps{k}',1.0,False,True); export(f'all{k}',1.5,True,True)
+    n0=len(sh('ls /sdcard/Movies/ShortsMaker').split()); e0=sh(f'cat {D}/files/errors.log').count('Export clip')
+    launch(); tap('تصدير'); tap('720p'); tap('صدّر الحين'); t0=time.time(); end='?'
+    while time.time()-t0<150:
+        time.sleep(3)
+        if sh(f'cat {D}/files/errors.log').count('Export clip')>e0: end='FAIL'; break
+        if len(sh('ls /sdcard/Movies/ShortsMaker').split())>n0 and 'pending' not in sh('ls -a /sdcard/Movies/ShortsMaker'): end='ok'; break
+    print('RESULT',tag,round(time.time()-t0),end,flush=True)
+for k in range(5):
+    export(f'speedcaps{k}',1.5,False,True); export(f'speed{k}',1.5,False,False); export(f'caps{k}',1.0,False,True)
 for f in sh('ls /data/anr').split(): open(f'{OUT}/{f}.trace','wb').write(adb('exec-out','cat',f'/data/anr/{f}'))
