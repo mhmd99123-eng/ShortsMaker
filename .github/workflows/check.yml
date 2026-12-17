@@ -61,7 +61,6 @@ jobs:
           W=https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/
           for m in ggml-small-q8_0.bin ggml-large-v3-turbo-q5_0.bin; do
             curl -sfL -o /tmp/$m $W$m
-            echo "=== $m en dtw"; time TOKENS=1 /tmp/b/speech-check /tmp/$m /tmp/en.f32 en 2>/dev/null
-            echo "=== $m en plain"; time NO_DTW=1 /tmp/b/speech-check /tmp/$m /tmp/en.f32 en 2>/dev/null
-            echo "=== $m ar"; TOKENS=1 /tmp/b/speech-check /tmp/$m /tmp/ar.f32 ar 2>/dev/null
+            echo "=== $m en dtw"; /tmp/b/speech-check /tmp/$m /tmp/en.f32 en 2>/dev/null
+            echo "=== $m ar"; /tmp/b/speech-check /tmp/$m /tmp/ar.f32 ar 2>/dev/null
           done

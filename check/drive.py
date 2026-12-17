@@ -47,7 +47,7 @@ tool('الشكل'); shot('look'); tap('إظهار'); shot('safezone')
 tap('+ احفظ الشكل الحالي'); shot('template-dialog'); tap('حفظ'); time.sleep(1); shot('template-saved')
 tool('الاسم'); shot('name'); tap('احذف الاسم'); shot('name-removed')
 tool('إضافة'); tap('ملصق'); tap('🔥'); time.sleep(1); shot('sticker')
-for _ in range(5): up()
+for _ in range(7): up()
 shot('timing'); 
 tool('الصوت'); shot('sound'); tap('1.5×'); shot('speed')
 time.sleep(2); sh('input keyevent KEYCODE_HOME'); time.sleep(3); sh(f'am force-stop {PKG}')

@@ -6,8 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
-#include <cstdio>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -72,6 +70,18 @@ inline std::vector<Range> windows(const float *pcm, size_t total, size_t most) {
  */
 class WordBuilder {
   public:
+    static bool punctuation(const std::string &piece) {
+        static const std::string marks[] = {" ", ",", ".", "!", "?", ";", ":", "-", "\"", "'", "\u060C", "\u061F", "\u061B", "\u2026"};
+        for (size_t i = 0; i < piece.size();) {
+            size_t step = 0;
+            for (const auto &m : marks)
+                if (piece.compare(i, m.size(), m) == 0) step = m.size();
+            if (!step) return false;
+            i += step;
+        }
+        return true;
+    }
+
     WordBuilder(const Callbacks &callbacks, int64_t from, int64_t to)
         : callbacks_(callbacks), from_(from), to_(to) {}
 
@@ -88,7 +98,8 @@ class WordBuilder {
             end_ = start;
         }
         text_ += piece;
-        end_ = std::max(end_, end);
+        // A comma is "heard" across the pause that follows it; it must not stretch the word.
+        if (!punctuation(piece)) end_ = std::max(end_, end);
     }
 
     void flush() {
@@ -140,7 +151,6 @@ inline void transcribe(const std::string &model, const float *pcm, size_t count,
         p.dtw_token_timestamps = turbo || small;
         p.dtw_aheads_preset = turbo ? WHISPER_AHEADS_LARGE_V3_TURBO : WHISPER_AHEADS_SMALL;
         p.flash_attn = !p.dtw_token_timestamps;
-        if (std::getenv("NO_DTW")) { p.dtw_token_timestamps = false; p.flash_attn = true; }
         whisper.reset(whisper_init_from_file_with_params(model.c_str(), p));
     }
     if (!whisper && !parakeet) throw std::runtime_error("model could not be loaded");
@@ -202,14 +212,22 @@ inline void transcribe(const std::string &model, const float *pcm, size_t count,
             if (callbacks.cancelled()) return;
             throw std::runtime_error("recognition failed");
         }
+        int64_t previous = -1;
         const whisper_token eot = whisper_token_eot(whisper.get());
         for (int i = 0, n = whisper_full_n_segments(whisper.get()); i < n; ++i) {
             words.segment();
             for (int k = 0, m = whisper_full_n_tokens(whisper.get(), i); k < m; ++k) {
                 const auto token = whisper_full_get_token_data(whisper.get(), i, k);
                 if (token.id >= eot) continue;
-                if (std::getenv("TOKENS")) printf("    t0 %lld t1 %lld dtw %lld %s\n", (long long) token.t0, (long long) token.t1, (long long) token.t_dtw, whisper_full_get_token_text(whisper.get(), i, k));
-                words.token(whisper_full_get_token_text(whisper.get(), i, k), token.t0 * 10, token.t1 * 10);
+                int64_t start = token.t0 * 10, end = token.t1 * 10;
+                if (token.t_dtw >= 0) {
+                    // Attention settles near the end of a token, so a word opens right after the
+                    // token before it, or about a third of a second earlier when there was a pause.
+                    start = std::max<int64_t>(previous < 0 ? 0 : previous + 80, token.t_dtw * 10 - 320);
+                    end = token.t_dtw * 10 + 40;
+                    previous = token.t_dtw * 10;
+                }
+                words.token(whisper_full_get_token_text(whisper.get(), i, k), start, end);
             }
         }
         words.flush();

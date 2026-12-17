@@ -40,6 +40,8 @@ public final class ExportService extends Service {
   private final Handler main = new Handler(Looper.getMainLooper());
   private Transformer transformer;
   private boolean cancelled;
+  /** This service instance has accepted its one export. */
+  private boolean working;
   private Uri source;
   private String baseName;
   private List<Clip> clips;
@@ -95,10 +97,12 @@ public final class ExportService extends Service {
       cancel();
       return START_NOT_STICKY;
     }
-    if (status.running) return START_NOT_STICKY;
+    // Not status.running: the editor sets that itself the moment it asks for an export.
+    if (working) return START_NOT_STICKY;
     source = intent.getData();
     clips = Clip.decode(intent.getLongArrayExtra("clips"));
     if (source == null || clips.isEmpty()) {
+      status.running = false;
       stopSelf();
       return START_NOT_STICKY;
     }
@@ -112,6 +116,7 @@ public final class ExportService extends Service {
     needsAudio = false;
     for (Layer l : style.layers) needsAudio |= l.type == Layer.WAVE;
     cancelled = false;
+    working = true;
     status.running = true;
     status.error = null;
     status.outputs.clear();
