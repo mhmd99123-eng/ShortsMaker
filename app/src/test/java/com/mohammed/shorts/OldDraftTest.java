@@ -8,7 +8,7 @@ import org.junit.Test;
 
 /** Clips saved by version 1.5.1 must open with everything in place. */
 public class OldDraftTest {
-  private static JSONObject style() {
+  private static JSONObject style() throws Exception {
     JSONArray words = new JSONArray().put(new JSONArray().put(1000).put(1400).put(0).put(5)).put(new JSONArray().put(1500).put(1900).put(6).put(9));
     JSONArray cues = new JSONArray().put(new JSONArray().put(1000).put(2000).put("مرحبا بكم").put(words));
     return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
@@ -50,7 +50,7 @@ public class OldDraftTest {
   }
 
   @Test
-  public void clipWithoutWordsGetsNoEmptyLayer() {
+  public void clipWithoutWordsGetsNoEmptyLayer() throws Exception {
     assertEquals(0, ShortStyle.fromJson(new JSONObject().put("captions", new JSONObject().put("font", Fonts.DEFAULT).put("size", .067).put("cues", new JSONArray()))).layers.size());
   }
 }
