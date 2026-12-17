@@ -3451,7 +3451,7 @@ public final class EditorActivity extends Activity {
     }
     io.execute(() -> {
       java.io.File[] old = musicDir().listFiles();
-      if (old != null) for (java.io.File f : old) if (!f.getAbsolutePath().equals(style.music)) f.delete();
+      if (old != null) for (java.io.File f : old) if (!f.getName().equals(new java.io.File(style.music).getName())) f.delete();
     });
     setupPlayer();
     main.post(speechPoll);

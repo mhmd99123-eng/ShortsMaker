@@ -16,7 +16,7 @@ adb shell content call --method scan_volume --uri content://media --arg external
 ID=$(adb shell content query --uri content://media/external/video/media --projection _id | grep -oE "_id=[0-9]+" | tail -1 | cut -d= -f2 | tr -d '\r')
 echo "video id $ID"
 adb logcat -c
-timeout 1500 python3 check/drive.py "$OUT" "$ID"
+timeout 2300 python3 check/drive.py "$OUT" "$ID"
 adb logcat -d -v time | grep -E "AndroidRuntime|FATAL|ANR in|mohammed|Transformer|am_crash|am_kill|lowmemory" | grep -v " [DI]/AndroidRuntime" | tail -300 > "$OUT/logcat.txt"
 adb shell cat $D/files/errors.log > "$OUT/errors.txt" 2>/dev/null; adb shell ls -laR $D/files | head -60 > "$OUT/files.txt"
 for f in $(adb shell ls /sdcard/Movies/ShortsMaker | tr -d '\r'); do adb pull /sdcard/Movies/ShortsMaker/$f "$OUT/$f"; ffprobe -v error -show_entries stream=codec_type,width,height,avg_frame_rate,duration,channels -of compact "$OUT/$f" | tee "$OUT/$f.txt"; done

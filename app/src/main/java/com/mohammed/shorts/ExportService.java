@@ -228,20 +228,7 @@ public final class ExportService extends Service {
               .build();
       List<EditedMediaItemSequence> sequences = new ArrayList<>();
       sequences.add(new EditedMediaItemSequence.Builder(Collections.singletonList(edited)).build());
-      if (hasMusic())
-        // Repeats until the Short ends.
-        sequences.add(
-            new EditedMediaItemSequence.Builder(
-                    Collections.singletonList(
-                        new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(new File(style.music))))
-                            .setRemoveVideo(true)
-                            .setEffects(
-                                new Effects(
-                                    Collections.singletonList(new VolumeProcessor(style.musicVolume)),
-                                    Collections.emptyList()))
-                            .build()))
-                .setIsLooping(true)
-                .build());
+      if (hasMusic()) sequences.add(musicFor((long) (c.length() * 1000 / style.speed)));
       Composition composition =
           new Composition.Builder(sequences)
               .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
@@ -257,6 +244,32 @@ public final class ExportService extends Service {
 
   private boolean hasMusic() {
     return !style.music.isEmpty() && style.musicVolume > 0 && new File(style.music).exists();
+  }
+
+  /** The music repeated and cut to exactly the length of the Short. */
+  private EditedMediaItemSequence musicFor(long totalUs) throws IOException {
+    long fileUs;
+    android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
+    try {
+      r.setDataSource(style.music);
+      fileUs = Long.parseLong(r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)) * 1000;
+    } finally {
+      r.release();
+    }
+    if (fileUs < 500_000) throw new IOException("ملف الموسيقى قصير جدًا");
+    EditedMediaItemSequence.Builder sequence = new EditedMediaItemSequence.Builder(Collections.emptyList());
+    for (long at = 0; totalUs - at > 50_000; at += fileUs) {
+      MediaItem.ClippingConfiguration part =
+          new MediaItem.ClippingConfiguration.Builder().setEndPositionUs(Math.min(fileUs, totalUs - at)).build();
+      sequence.addItem(
+          new EditedMediaItem.Builder(
+                  new MediaItem.Builder().setUri(Uri.fromFile(new File(style.music))).setClippingConfiguration(part).build())
+              .setRemoveVideo(true)
+              .setEffects(
+                  new Effects(Collections.singletonList(new VolumeProcessor(style.musicVolume)), Collections.emptyList()))
+              .build());
+    }
+    return sequence.build();
   }
 
   private final Runnable poll =
