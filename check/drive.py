@@ -32,43 +32,28 @@ def up(): sh('input swipe 540 1950 540 1500 400'); time.sleep(1)
 def tool(t): tap(t,low=True)
 def launch():
     sh(f'am start -a android.intent.action.VIEW -d content://media/external/video/media/{ID} -t video/mp4 -n {PKG}/.EditorActivity'); time.sleep(9)
-launch(); shot('editor')
-tool('الكلام'); shot('speech-start'); up(); shot('speech-start2')
-tap('تلقائي'); tap('واكتب الكلام',exact=False); time.sleep(4); shot('speech-download')
-t0=time.time()
-while time.time()-t0<700:
-    s=sh(f'ls {D}/files'); 
-    if 'cues-' in s: break
-    time.sleep(6)
-print('speech took',time.time()-t0,flush=True); shot('speech-done')
-print(sh(f'cat {D}/files/cues-*'),flush=True)
-up(); up(); shot('speech-lines')
-top(); tap('الشكل والخط'); shot('caption-style')
-tool('الشكل'); shot('look'); tap('إظهار'); shot('safezone')
-tap('+ احفظ الشكل الحالي'); shot('template-dialog'); tap('حفظ'); time.sleep(1); shot('template-saved')
-tool('الاسم'); shot('name'); tap('احذف الاسم'); shot('name-removed')
-tool('إضافة'); tap('ملصق'); tap('🔥'); time.sleep(1); shot('sticker')
-for _ in range(7): up()
-shot('timing'); 
-tool('الصوت'); shot('sound'); tap('1.5×'); shot('speed')
-time.sleep(2); sh('input keyevent KEYCODE_HOME'); time.sleep(3); sh(f'am force-stop {PKG}')
+launch(); shot('editor'); tool('الصوت'); tap('1.5×'); time.sleep(2); sh('input keyevent KEYCODE_HOME'); time.sleep(3); sh(f'am force-stop {PKG}')
 # music + a timed sticker, as if chosen in the app
 own=sh(f'stat -c %u {D}').strip()
 sh(f'mkdir -p {D}/files/music'); adb('push','/tmp/m1',f'{D}/files/music/m1')
 x=sh(f'cat {D}/shared_prefs/style.xml'); print(x,flush=True)
-x=re.sub(r'<string name="music(Name)?">[^<]*</string>|<string name="music(Name)?" */>','',x).replace('</map>',f'<string name="music">{D}/files/music/m1</string><string name="musicName">test</string></map>')
+x=re.sub(r'<string name="music(Name)?">[^<]*</string>|<string name="music(Name)?" */>','',x).replace('</map>',f'<string name="music">/data/user/0/{PKG}/files/music/m1</string><string name="musicName">test</string></map>')
 open('/tmp/style.xml','w').write(x); adb('push','/tmp/style.xml',f'{D}/shared_prefs/style.xml')
-L=json.loads(sh(f'cat {D}/files/layers.json'))
-for l in L:
-    if l['type']==0: l['from']=3000; l['to']=6000; l['y']=.3
+C=[(200,1800,"And so my fellow",[200,600,960,1280]),(1800,2410,"Americans,",[1800]),(3380,4530,"ask not",[3380,3920]),(5220,6700,"what your country can",[5220,5620,5980,6380]),(6700,8580,"do for you, ask",[6700,6940,7160,8180]),(8580,9660,"what you can do",[8580,8840,9160,9440]),(9660,10670,"for your country.",[9660,9860,10060]),(12100,13270,"أريد كوب ماء",[12100,12500,12900])]
+L=[dict(id='c',type=4,y=.71,scale=.062,stroke=.12,boxWidth=.8,source=f'content://media/external/video/media/{ID}',cues=[dict(s=a,e=b,t=t,w=w) for a,b,t,w in C]),dict(id='s',type=0,text='🔥',scale=.16,y=.3,**{'from':3000,'to':6000})]
 json.dump(L,open('/tmp/layers.json','w'),ensure_ascii=False); adb('push','/tmp/layers.json',f'{D}/files/layers.json')
 sh(f'chown -R {own}:{own} {D}/files {D}/shared_prefs; chmod 660 {D}/shared_prefs/*; restorecon -R {D}')
 launch(); tool('الصوت'); shot('music')
 tap('شغّل',exact=False); sh('input tap 540 700'); time.sleep(4); shot('playing'); sh('input tap 540 700'); time.sleep(1)
-tap('تصدير'); shot('export-sheet'); tap('720p'); tap('صدّر الحين'); t0=time.time()
-while time.time()-t0<420:
-    if '_short' in sh('ls /sdcard/Movies/ShortsMaker') and any(s=='تم' for s,_ in nodes()): break
-    if not sh(f'pidof {PKG}').strip(): print('APP DIED',flush=True); break
-    if any('تعذّر' in s for s,_ in nodes()): break
-    time.sleep(5)
-shot('exported'); print('export took',time.time()-t0)
+
+def export(tag):
+    tap('تصدير'); shot('sheet-'+tag); tap('720p'); tap('صدّر الحين'); t0=time.time(); dumped=False
+    while time.time()-t0<400:
+        ns=[x for x,_ in nodes()]; print(tag,round(time.time()-t0),[x for x in ns if '٪' in x or 'شورت' in x or 'تعذّر' in x],flush=True)
+        if not dumped and time.time()-t0>14: sh(f'kill -3 $(pidof {PKG})'); dumped=True
+        if 'تم' in ns: break
+        if not sh(f'pidof {PKG}').strip(): print('APP DIED'); break
+        time.sleep(3)
+    print(tag,'export took',time.time()-t0,flush=True); shot('done-'+tag); tap('تم'); time.sleep(1)
+export('captions'); export('again')
+for f in sh('ls /data/anr').split(): open(f'{OUT}/{f}.trace','wb').write(adb('exec-out','cat',f'/data/anr/{f}'))
