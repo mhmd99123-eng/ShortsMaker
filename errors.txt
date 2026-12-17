@@ -1,0 +1,124 @@
+> Task :app:compileDebugUnitTestJavaWithJavac FAILED
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+    return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                               ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+    return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                               ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+    return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                                                 ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+    return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                                                                      ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+    return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                                                                                       ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+    return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                                                                                                           ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:15: error: unreported exception JSONException; must be caught or declared to be thrown
+        .put("captions", new JSONObject().put("font", "sys:serif").put("size", .08).put("cues", cues))
+                                             ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:15: error: unreported exception JSONException; must be caught or declared to be thrown
+        .put("captions", new JSONObject().put("font", "sys:serif").put("size", .08).put("cues", cues))
+                                                                      ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:15: error: unreported exception JSONException; must be caught or declared to be thrown
+        .put("captions", new JSONObject().put("font", "sys:serif").put("size", .08).put("cues", cues))
+                                                                                       ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:15: error: unreported exception JSONException; must be caught or declared to be thrown
+        .put("captions", new JSONObject().put("font", "sys:serif").put("size", .08).put("cues", cues))
+            ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:16: error: unreported exception JSONException; must be caught or declared to be thrown
+        .put("layers", new JSONArray().put(new JSONObject().put("id", "a").put("type", Layer.TEXT).put("text", "عنوان").put("x", .3)));
+                                                               ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:16: error: unreported exception JSONException; must be caught or declared to be thrown
+        .put("layers", new JSONArray().put(new JSONObject().put("id", "a").put("type", Layer.TEXT).put("text", "عنوان").put("x", .3)));
+                                                                              ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:16: error: unreported exception JSONException; must be caught or declared to be thrown
+        .put("layers", new JSONArray().put(new JSONObject().put("id", "a").put("type", Layer.TEXT).put("text", "عنوان").put("x", .3)));
+                                                                                                      ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:16: error: unreported exception JSONException; must be caught or declared to be thrown
+        .put("layers", new JSONArray().put(new JSONObject().put("id", "a").put("type", Layer.TEXT).put("text", "عنوان").put("x", .3)));
+                                                                                                                           ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:16: error: unreported exception JSONException; must be caught or declared to be thrown
+        .put("layers", new JSONArray().put(new JSONObject().put("id", "a").put("type", Layer.TEXT).put("text", "عنوان").put("x", .3)));
+            ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:54: error: unreported exception JSONException; must be caught or declared to be thrown
+    assertEquals(0, ShortStyle.fromJson(new JSONObject().put("captions", new JSONObject().put("font", Fonts.DEFAULT).put("size", .067).put("cues", new JSONArray()))).layers.size());
+                                                                                             ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:54: error: unreported exception JSONException; must be caught or declared to be thrown
+    assertEquals(0, ShortStyle.fromJson(new JSONObject().put("captions", new JSONObject().put("font", Fonts.DEFAULT).put("size", .067).put("cues", new JSONArray()))).layers.size());
+                                                                                                                        ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:54: error: unreported exception JSONException; must be caught or declared to be thrown
+    assertEquals(0, ShortStyle.fromJson(new JSONObject().put("captions", new JSONObject().put("font", Fonts.DEFAULT).put("size", .067).put("cues", new JSONArray()))).layers.size());
+                                                                                                                                          ^
+/home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:54: error: unreported exception JSONException; must be caught or declared to be thrown
+    assertEquals(0, ShortStyle.fromJson(new JSONObject().put("captions", new JSONObject().put("font", Fonts.DEFAULT).put("size", .067).put("cues", new JSONArray()))).layers.size());
+                                                            ^
+19 errors
+--
+* What went wrong:
+Execution failed for task ':app:compileDebugUnitTestJavaWithJavac'.
+> Compilation failed; see the compiler output below.
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+      return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                 ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+      return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                                 ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+      return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                                                   ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+      return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                                                                        ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+      return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                                                                                         ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:14: error: unreported exception JSONException; must be caught or declared to be thrown
+      return new JSONObject().put("blur", .9).put("zoom", 1.25).put("markOn", false).put("crt", true).put("crtCurve", .7).put("crtLines", .2)
+                                                                                                                             ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:15: error: unreported exception JSONException; must be caught or declared to be thrown
+          .put("captions", new JSONObject().put("font", "sys:serif").put("size", .08).put("cues", cues))
+                                               ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:15: error: unreported exception JSONException; must be caught or declared to be thrown
+          .put("captions", new JSONObject().put("font", "sys:serif").put("size", .08).put("cues", cues))
+                                                                        ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:15: error: unreported exception JSONException; must be caught or declared to be thrown
+          .put("captions", new JSONObject().put("font", "sys:serif").put("size", .08).put("cues", cues))
+                                                                                         ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:15: error: unreported exception JSONException; must be caught or declared to be thrown
+          .put("captions", new JSONObject().put("font", "sys:serif").put("size", .08).put("cues", cues))
+              ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:16: error: unreported exception JSONException; must be caught or declared to be thrown
+          .put("layers", new JSONArray().put(new JSONObject().put("id", "a").put("type", Layer.TEXT).put("text", "عنوان").put("x", .3)));
+                                                                 ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:16: error: unreported exception JSONException; must be caught or declared to be thrown
+          .put("layers", new JSONArray().put(new JSONObject().put("id", "a").put("type", Layer.TEXT).put("text", "عنوان").put("x", .3)));
+                                                                                ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:16: error: unreported exception JSONException; must be caught or declared to be thrown
+          .put("layers", new JSONArray().put(new JSONObject().put("id", "a").put("type", Layer.TEXT).put("text", "عنوان").put("x", .3)));
+                                                                                                        ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:16: error: unreported exception JSONException; must be caught or declared to be thrown
+          .put("layers", new JSONArray().put(new JSONObject().put("id", "a").put("type", Layer.TEXT).put("text", "عنوان").put("x", .3)));
+                                                                                                                             ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:16: error: unreported exception JSONException; must be caught or declared to be thrown
+          .put("layers", new JSONArray().put(new JSONObject().put("id", "a").put("type", Layer.TEXT).put("text", "عنوان").put("x", .3)));
+              ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:54: error: unreported exception JSONException; must be caught or declared to be thrown
+      assertEquals(0, ShortStyle.fromJson(new JSONObject().put("captions", new JSONObject().put("font", Fonts.DEFAULT).put("size", .067).put("cues", new JSONArray()))).layers.size());
+                                                                                               ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:54: error: unreported exception JSONException; must be caught or declared to be thrown
+      assertEquals(0, ShortStyle.fromJson(new JSONObject().put("captions", new JSONObject().put("font", Fonts.DEFAULT).put("size", .067).put("cues", new JSONArray()))).layers.size());
+                                                                                                                          ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:54: error: unreported exception JSONException; must be caught or declared to be thrown
+      assertEquals(0, ShortStyle.fromJson(new JSONObject().put("captions", new JSONObject().put("font", Fonts.DEFAULT).put("size", .067).put("cues", new JSONArray()))).layers.size());
+                                                                                                                                            ^
+  /home/runner/work/ShortsMaker/ShortsMaker/app/src/test/java/com/mohammed/shorts/OldDraftTest.java:54: error: unreported exception JSONException; must be caught or declared to be thrown
+      assertEquals(0, ShortStyle.fromJson(new JSONObject().put("captions", new JSONObject().put("font", Fonts.DEFAULT).put("size", .067).put("cues", new JSONArray()))).layers.size());
+                                                              ^
+  19 errors
+--
+BUILD FAILED in 1m 1s
+22 actionable tasks: 22 executed
