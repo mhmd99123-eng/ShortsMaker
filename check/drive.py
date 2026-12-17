@@ -24,6 +24,9 @@ def tap(t,exact=True,low=False,last=False):
             b=f[-1 if last else 0]; sh(f'input tap {(b[0]+b[2])//2} {(b[1]+b[3])//2}'); time.sleep(1.5); return True
         time.sleep(1)
     print('NOT FOUND',t,flush=True); return False
+def top():
+    for _ in range(4): sh('input swipe 540 1600 540 2000 200')
+    time.sleep(1)
 def up(): sh('input swipe 540 1950 540 1500 400'); time.sleep(1)
 def tool(t): tap(t,low=True)
 def launch():
@@ -39,7 +42,7 @@ while time.time()-t0<700:
 print('speech took',time.time()-t0,flush=True); shot('speech-done')
 print(sh(f'cat {D}/files/cues-*'),flush=True)
 up(); up(); shot('speech-lines')
-tap('الكلام',low=True); tool('الكلام'); tap('الشكل والخط'); shot('caption-style')
+top(); tap('الشكل والخط'); shot('caption-style')
 tool('الشكل'); shot('look'); tap('إظهار'); shot('safezone')
 tap('+ احفظ الشكل الحالي'); shot('template-dialog'); tap('حفظ'); time.sleep(1); shot('template-saved')
 tool('الاسم'); shot('name'); tap('احذف الاسم'); shot('name-removed')
@@ -64,6 +67,7 @@ tap('شغّل',exact=False); sh('input tap 540 700'); time.sleep(4); shot('playi
 tap('تصدير'); shot('export-sheet'); tap('720p'); tap('صدّر الحين'); t0=time.time()
 while time.time()-t0<420:
     if '_short' in sh('ls /sdcard/Movies/ShortsMaker') and any(s=='تم' for s,_ in nodes()): break
+    if not sh(f'pidof {PKG}').strip(): print('APP DIED',flush=True); break
     if any('تعذّر' in s for s,_ in nodes()): break
     time.sleep(5)
 shot('exported'); print('export took',time.time()-t0)

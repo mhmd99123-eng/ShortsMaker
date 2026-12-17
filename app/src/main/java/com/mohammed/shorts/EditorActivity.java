@@ -387,6 +387,7 @@ public final class EditorActivity extends Activity {
     panelBody.removeAllViews();
     View v = tools[i];
     panelBody.addView(v);
+    ((ScrollView) panelBody.getParent()).scrollTo(0, 0);
     v.setAlpha(0f);
     v.setTranslationY(dp(14));
     v.animate().alpha(1f).translationY(0).setDuration(280).setInterpolator(Ui.EASE).start();
@@ -743,7 +744,13 @@ public final class EditorActivity extends Activity {
     selectionView = buildSelectionView();
     // Leave room for handles that extend outside the rounded video frame.
     previewArea.addView(selectionView, new FrameLayout.LayoutParams(-1, -1));
-    previewBox.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> selectionView.invalidate());
+    previewBox.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+      selectionView.invalidate();
+      if (r - l == or - ol && b - t == ob - ot) return;
+      // A paused player keeps the picture it drew for the old size; draw it again once settled.
+      main.removeCallbacks(refresh);
+      main.postDelayed(refresh, 150);
+    });
     previewArea.setOnTouchListener(new PreviewTouch());
   }
 

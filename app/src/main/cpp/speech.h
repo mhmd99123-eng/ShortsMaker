@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -133,7 +135,12 @@ inline void transcribe(const std::string &model, const float *pcm, size_t count,
     } else {
         auto p = whisper_context_default_params();
         p.use_gpu = false;
-        p.flash_attn = true;
+        // Word times come from the model's own attention (DTW); flash attention hides it.
+        const bool turbo = model.find("large-v3-turbo") != std::string::npos, small = model.find("small") != std::string::npos;
+        p.dtw_token_timestamps = turbo || small;
+        p.dtw_aheads_preset = turbo ? WHISPER_AHEADS_LARGE_V3_TURBO : WHISPER_AHEADS_SMALL;
+        p.flash_attn = !p.dtw_token_timestamps;
+        if (std::getenv("NO_DTW")) { p.dtw_token_timestamps = false; p.flash_attn = true; }
         whisper.reset(whisper_init_from_file_with_params(model.c_str(), p));
     }
     if (!whisper && !parakeet) throw std::runtime_error("model could not be loaded");
@@ -201,6 +208,7 @@ inline void transcribe(const std::string &model, const float *pcm, size_t count,
             for (int k = 0, m = whisper_full_n_tokens(whisper.get(), i); k < m; ++k) {
                 const auto token = whisper_full_get_token_data(whisper.get(), i, k);
                 if (token.id >= eot) continue;
+                if (std::getenv("TOKENS")) printf("    t0 %lld t1 %lld dtw %lld %s\n", (long long) token.t0, (long long) token.t1, (long long) token.t_dtw, whisper_full_get_token_text(whisper.get(), i, k));
                 words.token(whisper_full_get_token_text(whisper.get(), i, k), token.t0 * 10, token.t1 * 10);
             }
         }
