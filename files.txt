@@ -1,0 +1,23 @@
+/data/data/com.mohammed.shorts/files:
+total 40
+drwxrwx--x 5 u0_a209 u0_a209 4096 2026-12-17 21:41 .
+drwx------ 6 u0_a209 u0_a209 4096 2026-12-17 21:41 ..
+drwx------ 2 u0_a209 u0_a209 4096 2026-12-17 21:41 layers
+drwx------ 2 u0_a209 u0_a209 4096 2026-12-17 21:41 music
+drwx------ 2 u0_a209 u0_a209 4096 2026-12-17 21:42 speech
+
+/data/data/com.mohammed.shorts/files/layers:
+total 16
+drwx------ 2 u0_a209 u0_a209 4096 2026-12-17 21:41 .
+drwxrwx--x 5 u0_a209 u0_a209 4096 2026-12-17 21:41 ..
+
+/data/data/com.mohammed.shorts/files/music:
+total 16
+drwx------ 2 u0_a209 u0_a209 4096 2026-12-17 21:41 .
+drwxrwx--x 5 u0_a209 u0_a209 4096 2026-12-17 21:41 ..
+
+/data/data/com.mohammed.shorts/files/speech:
+total 31420
+drwx------ 2 u0_a209 u0_a209     4096 2026-12-17 21:42 .
+drwxrwx--x 5 u0_a209 u0_a209     4096 2026-12-17 21:41 ..
+-rw------- 1 u0_a209 u0_a209 32152673 2026-12-17 21:42 ggml-tiny-q5_1.bin

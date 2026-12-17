@@ -1,0 +1,2 @@
+stream|codec_type=audio|channels=2|avg_frame_rate=0/0|duration=5.994667
+stream|codec_type=video|width=1920|height=1080|avg_frame_rate=30/1|duration=6.000000|
